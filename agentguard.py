@@ -71,8 +71,10 @@ class AgentGuard:
         with open(self.log_file, "a") as f:
             f.write(entry)
         if status in ("BLOCKED", "VERIFY_FAILED", "APPROVAL_DENIED"):
-            self._send_alert(
-                f"AgentGuard {status} | Action: {action_name} (${amount:.2f}) | Spend: ${self.total_spent:.2f}/${self.max_total_spend:.2f} | Reason: {reason}"
+            self._send_alert(                f"AgentGuard {status} | Action: {action_name} (${amount:.2f}) | Spend: ${self.total_spent:.2f}/${self.max_total_spend:.2f} | Reason: {reason}"
+
+        
+
             )
 
     def _derive_idempotency_key(self, action_name):
