@@ -1,47 +1,48 @@
-import unittest
-import os
+# 🛡️ AgentGuard
+![Tests](https://github.com/nemor1-bit/agentguard/actions/workflows/tests.yml/badge.svg)
+
+
+**The open-source seatbelt, alert system, and audit log for AI Agents.**
+
+🌐 **Website & Enterprise Waitlist:** https://nemor1-bit.github.io/agentguard/
+
+AgentGuard is a lightweight safety layer that stops your AI agents from making expensive or destructive mistakes in production—sending instant Slack/Discord alerts and keeping a timestamped audit log of every decision.
+
+### 📦 Installation
+```bash
+pip install git+https://github.com/nemor1-bit/agentguard.git
+
+```
+
+### ⚡ One-Line Quickstart (`v0.5`)
+Wrap any AI agent tool function with `@guard.protect()` to enforce spending limits, stop infinite loops, block dangerous commands, and trigger instant alerts:
+
+```python
 from agentguard import AgentGuard
 
-class TestAgentGuard(unittest.TestCase):
-    def setUp(self):
-        self.test_log = "test_audit.log"
-        self.guard = AgentGuard(
-            max_spend=50,
-            max_calls_per_minute=3,
-            custom_blocked=["cancel_all"],
-            log_file=self.test_log
-        )
+guard = AgentGuard(
+    max_spend=50,
+    max_calls_per_minute=30,
+    custom_blocked=["cancel_subscription"],
+    webhook_url="https://slack.com"
+)
 
-    def tearDown(self):
-        if os.path.exists(self.test_log):
-            os.remove(self.test_log)
+# Protect any AI tool in one line
+@guard.protect(cost=500)
+def buy_cloud_servers(server_type):
+    return f"Purchased {server_type}"
 
-    def test_safe_action_allowed(self):
-        self.assertTrue(self.guard.check_action("send_email", amount=0))
+# Automatically blocked because \$500 > \$50 max_spend!
+buy_cloud_servers("GPU-Cluster")
+```
 
-    def test_overspend_blocked(self):
-        self.assertFalse(self.guard.check_action("buy_servers", amount=100))
+### ✨ Features
+* **One-Line Decorator (`@guard.protect`):** Drop straight onto OpenAI, LangChain, or CrewAI tool functions.
+* **Infinite-Loop Protection:** Automatically halts runaway agents exceeding `max_calls_per_minute`.
+* **Spending Limits:** Block AI actions that exceed your dollar budget.
+* **Keyword Kill-Switch:** Stop dangerous commands (`delete_database`, `rm -rf`, etc.) plus custom blocked words.
+* **Real-Time Alerts:** Instant Slack & Discord webhook notifications whenever an action is blocked.
+* **Audit Logging:** Timestamped log of every allowed and blocked action in `agent_audit.log`.
 
-    def test_dangerous_word_blocked(self):
-        self.assertFalse(self.guard.check_action("delete_database", amount=0))
-
-    def test_custom_blocked_word(self):
-        self.assertFalse(self.guard.check_action("cancel_all_subscriptions", amount=0))
-
-    def test_infinite_loop_blocked(self):
-        self.assertTrue(self.guard.check_action("ping_api", amount=1))
-        self.assertTrue(self.guard.check_action("ping_api", amount=1))
-        self.assertTrue(self.guard.check_action("ping_api", amount=1))
-        # 4th call within 60 seconds should be blocked automatically
-        self.assertFalse(self.guard.check_action("ping_api", amount=1))
-
-    def test_protect_decorator(self):
-        @self.guard.protect(cost=200)
-        def expensive_tool():
-            return "Done"
-
-        with self.assertRaises(PermissionError):
-            expensive_tool()
-
-if __name__ == "__main__":
-    unittest.main()
+### 🏢 Enterprise Cloud (Coming Soon)
+Need team permissions (RBAC), SOC2 compliance logs, and 24/7 monitoring for 10,000+ agents? [Join the Enterprise Waitlist](https://nemor1-bit.github.io/agentguard/).
