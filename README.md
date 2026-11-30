@@ -47,3 +47,4 @@ charge_customer("usr_42", 25)   # 🛑 Blocked! Duplicate action within 300s
 
 ### 🏢 Enterprise Cloud (Coming Soon)
 Need distributed Redis idempotency across multi-node clusters, SOC2 compliance logs, and RBAC for 10,000+ agents? [Join the Enterprise Waitlist](https://nemor1-bit.github.io/agentguard/).
+Need hands-on help wiring AgentGuard into your production OpenAI or LangChain agents? [Book a Priority Setup & Custom Guardrails session ($750)](https://buy.stripe.com/00wbJ2ceT7yd9hA5oh3F600).
