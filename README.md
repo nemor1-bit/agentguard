@@ -1,4 +1,6 @@
 # 🛡️ AgentGuard
+![Tests](https://github.com)
+
 **The open-source seatbelt, alert system, and audit log for AI Agents.**
 
 🌐 **Website & Enterprise Waitlist:** https://nemor1-bit.github.io/agentguard/
