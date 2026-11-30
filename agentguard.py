@@ -1,13 +1,16 @@
 import datetime
 import json
+import time
 import urllib.request
 from functools import wraps
 
 class AgentGuard:
-    def __init__(self, max_spend=50, custom_blocked=None, log_file="agent_audit.log", webhook_url=None):
+    def __init__(self, max_spend=50, max_calls_per_minute=30, custom_blocked=None, log_file="agent_audit.log", webhook_url=None):
         self.max_spend = max_spend
+        self.max_calls_per_minute = max_calls_per_minute
         self.log_file = log_file
         self.webhook_url = webhook_url
+        self.call_timestamps = []
         self.blocked_words = ["delete_database", "drop_table", "transfer_all_money", "rm -rf"]
         if custom_blocked:
             self.blocked_words.extend(custom_blocked)
@@ -20,7 +23,7 @@ class AgentGuard:
             req = urllib.request.Request(
                 self.webhook_url,
                 data=payload,
-                headers={"Content-Type": "application/json", "User-Agent": "AgentGuard/0.4"}
+                headers={"Content-Type": "application/json", "User-Agent": "AgentGuard/0.5"}
             )
             urllib.request.urlopen(req, timeout=5)
         except Exception as e:
@@ -35,6 +38,17 @@ class AgentGuard:
             self._send_alert(f"🚨 **AgentGuard Blocked Action!**\n• **Action:** `{action_name}` (${amount})\n• **Reason:** {reason}")
 
     def check_action(self, action_name, amount=0):
+        # Rule 1: Stop infinite loops / rate-limit spikes
+        now = time.time()
+        self.call_timestamps = [t for t in self.call_timestamps if now - t < 60]
+        if len(self.call_timestamps) >= self.max_calls_per_minute:
+            reason = f"Rate limit exceeded ({self.max_calls_per_minute} calls/min) - possible infinite loop"
+            self._log("BLOCKED", action_name, amount, reason)
+            print(f"🛑 BLOCKED! {reason}")
+            return False
+        self.call_timestamps.append(now)
+
+        # Rule 2: Stop dangerous keywords
         for word in self.blocked_words:
             if word in action_name.lower():
                 reason = f"Blocked dangerous keyword '{word}'"
@@ -42,6 +56,7 @@ class AgentGuard:
                 print(f"🛑 BLOCKED! {reason}")
                 return False
 
+        # Rule 3: Stop overspending
         if amount > self.max_spend:
             reason = f"Cost ${amount} exceeds ${self.max_spend} limit"
             self._log("BLOCKED", action_name, amount, reason)
@@ -63,3 +78,4 @@ class AgentGuard:
                 return func(*args, **kwargs)
             return wrapper
         return decorator
+
