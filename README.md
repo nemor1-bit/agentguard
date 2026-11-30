@@ -1,7 +1,8 @@
 # 🛡️ AgentGuard
 **The open-source seatbelt, alert system, and audit log for AI Agents.**
 
-🌐 **Website & Enterprise Waitlist:** https://github.io
+🌐 **Website & Enterprise Waitlist:** https://nemor1-bit.github.io/agentguard/
+
 
 AgentGuard is a lightweight safety layer that stops your AI agents from making expensive or destructive mistakes in production—sending instant alerts and keeping a timestamped audit log of every decision.
 
