@@ -14,7 +14,8 @@ pip install git+https://github.com/nemor1-bit/agentguard.git
 
 ```
 
-### ⚡ Quickstart (`v0.9`)
+### ⚡ Quickstart (`v1.0`)
+
 ```python
 from agentguard import AgentGuard
 
@@ -41,7 +42,12 @@ charge_card("usr_42", 25)  # 🛑 Blocked automatically (duplicate action within
 ```
 
 ### ✨ Core Production Checks
+* **Aggregate Dollar-Velocity Caps (`max_spend_per_minute`):** Stops rapid spend bleed (e.g., ten $2 calls in 60 seconds) even when every single action is under `max_spend`.
+* **Strict Tool Allowlisting (`allowed_tools`):** Eliminates keyword whack-a-mole by blocking any tool not explicitly allowlisted.
+* **Dry-Run / Shadow Preview Mode (`dry_run=True`):** Simulates full agent workflows through every policy check and outputs a projected spend receipt (`get_dry_run_summary()`) before committing real side effects.
+
 * **Consecutive Tool-Loop Detection (`max_consecutive_repeats`):** Halts runs when an agent calls the same tool repeatedly—even if arguments change slightly or calls are spaced out.
+
 * **Human-in-the-Loop Approval Gate (`require_approval_for`):** Pauses execution on irreversible actions (`send`, `pay`, `delete`) until a human approves via callback or webhook.
 * **Duplicate-Action Prevention (Idempotency):** Automatically hashes `(action, args, kwargs)` to block double-charges and duplicate emails after API timeouts.
 * **Verify-After-Act (`verify_fn`):** Runs a lightweight post-execution check to catch silent failures when an agent reports success without the real-world effect occurring.
