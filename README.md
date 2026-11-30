@@ -8,7 +8,9 @@ AgentGuard is a lightweight safety layer that stops your AI agents from making e
 
 ### 📦 Installation
 ```bash
-pip install git+https://github.com
+pip install git+https://github.com/nemor1-bit/agentguard.git
+
+
 ```
 
 ### ⚡ One-Line Quickstart (`v0.4`)
