@@ -1,6 +1,7 @@
 import datetime
 import json
 import urllib.request
+from functools import wraps
 
 class AgentGuard:
     def __init__(self, max_spend=50, custom_blocked=None, log_file="agent_audit.log", webhook_url=None):
@@ -19,7 +20,7 @@ class AgentGuard:
             req = urllib.request.Request(
                 self.webhook_url,
                 data=payload,
-                headers={"Content-Type": "application/json", "User-Agent": "AgentGuard/0.3"}
+                headers={"Content-Type": "application/json", "User-Agent": "AgentGuard/0.4"}
             )
             urllib.request.urlopen(req, timeout=5)
         except Exception as e:
@@ -50,3 +51,15 @@ class AgentGuard:
         self._log("ALLOWED", action_name, amount, "Passed all safety checks")
         print(f"✅ ALLOWED! '{action_name}' is safe.")
         return True
+
+    def protect(self, cost=0):
+        """One-line decorator to protect any AI agent tool function automatically."""
+        def decorator(func):
+            @wraps(func)
+            def wrapper(*args, **kwargs):
+                action_name = f"{func.__name__}({args}, {kwargs})"
+                if not self.check_action(action_name, amount=cost):
+                    raise PermissionError(f"AgentGuard blocked execution of {func.__name__}")
+                return func(*args, **kwargs)
+            return wrapper
+        return decorator
