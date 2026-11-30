@@ -1,5 +1,6 @@
 # 🛡️ AgentGuard
-![Tests](https://github.com)
+![Tests](https://github.com/nemor1-bit/agentguard/actions/workflows/tests.yml/badge.svg)
+
 
 **The open-source seatbelt, alert system, and audit log for AI Agents.**
 
@@ -44,4 +45,4 @@ buy_cloud_servers("GPU-Cluster")
 * **Audit Logging:** Timestamped log of every allowed and blocked action in `agent_audit.log`.
 
 ### 🏢 Enterprise Cloud (Coming Soon)
-Need team permissions (RBAC), SOC2 compliance logs, and 24/7 monitoring for 10,000+ agents? [Join the Enterprise Waitlist](https://github.io).
+Need team permissions (RBAC), SOC2 compliance logs, and 24/7 monitoring for 10,000+ agents? [Join the Enterprise Waitlist](hthttps://nemor1-bit.github.io/agentguard/
