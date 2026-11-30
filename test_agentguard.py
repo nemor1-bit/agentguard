@@ -8,6 +8,7 @@ class TestAgentGuard(unittest.TestCase):
         self.guard = AgentGuard(
             max_spend=50,
             max_total_spend=100,
+            max_spend_per_minute=15,
             max_calls_per_minute=20,
             max_consecutive_repeats=3,
             idempotency_window=300,
@@ -23,6 +24,34 @@ class TestAgentGuard(unittest.TestCase):
     def test_safe_action_allowed(self):
         self.assertTrue(self.guard.check_action("read_docs", amount=0))
 
+    def test_strict_tool_allowlist(self):
+        strict_guard = AgentGuard(allowed_tools=["read_docs", "search_kb"], log_file=self.test_log)
+        self.assertTrue(strict_guard.check_action("read_docs('faq')", amount=0))
+        self.assertFalse(strict_guard.check_action("run_shell('rm -rf')", amount=0))
+
+    def test_dollar_velocity_cap_blocked(self):
+        # 3 calls of $5 = $15 (hits max_spend_per_minute=15)
+        self.assertTrue(self.guard.check_action("api_a", amount=5))
+        self.assertTrue(self.guard.check_action("api_b", amount=5))
+        self.assertTrue(self.guard.check_action("api_c", amount=5))
+        # 4th call of $5 pushes 60-second velocity to $20 > $15 cap
+        self.assertFalse(self.guard.check_action("api_d", amount=5))
+
+    def test_dry_run_preview_mode(self):
+        sim_guard = AgentGuard(max_spend=50, dry_run=True, log_file=self.test_log)
+        executed = []
+
+        @sim_guard.protect(cost=12)
+        def send_invoice(client):
+            executed.append(client)
+            return "sent"
+
+        res = send_invoice("Acme Corp")
+        self.assertTrue(res["dry_run"])
+        self.assertEqual(executed, [])
+        summary = sim_guard.get_dry_run_summary()
+        self.assertEqual(summary["projected_spend"], 12.0)
+
     def test_duplicate_action_blocked(self):
         self.assertTrue(self.guard.check_action("charge_card_user_1", amount=10))
         self.assertFalse(self.guard.check_action("charge_card_user_1", amount=10))
@@ -31,7 +60,6 @@ class TestAgentGuard(unittest.TestCase):
         self.assertTrue(self.guard.check_action("search_web('page 1')", amount=1))
         self.assertTrue(self.guard.check_action("search_web('page 2')", amount=1))
         self.assertTrue(self.guard.check_action("search_web('page 3')", amount=1))
-        # 4th consecutive call to search_web blocked even though arguments changed
         self.assertFalse(self.guard.check_action("search_web('page 4')", amount=1))
 
     def test_human_approval_denied_by_default(self):
@@ -39,20 +67,21 @@ class TestAgentGuard(unittest.TestCase):
 
     def test_human_approval_granted_via_callback(self):
         self.guard.approval_callback = lambda action, amount: True
-        self.assertTrue(self.guard.check_action("send_wire_transfer(25)", amount=25))
+        self.assertTrue(self.guard.check_action("send_wire_transfer(25)", amount=10))
 
     def test_overspend_blocked(self):
         self.assertFalse(self.guard.check_action("buy_servers", amount=60))
 
     def test_cumulative_session_spend_blocked(self):
-        self.assertTrue(self.guard.check_action("api_call_1", amount=40))
-        self.assertTrue(self.guard.check_action("api_call_2", amount=40))
-        self.assertFalse(self.guard.check_action("api_call_3", amount=40))
+        no_vel_guard = AgentGuard(max_spend=50, max_total_spend=100, log_file=self.test_log)
+        self.assertTrue(no_vel_guard.check_action("api_call_1", amount=40))
+        self.assertTrue(no_vel_guard.check_action("api_call_2", amount=40))
+        self.assertFalse(no_vel_guard.check_action("api_call_3", amount=40))
 
     def test_two_phase_cost_reconciliation(self):
-        self.assertTrue(self.guard.check_action("variable_api", amount=30))
-        self.guard.record_actual_cost("variable_api", estimated_cost=30, actual_cost=5)
-        self.assertAlmostEqual(self.guard.total_spent, 5.0)
+        self.assertTrue(self.guard.check_action("variable_api", amount=10))
+        self.guard.record_actual_cost("variable_api", estimated_cost=10, actual_cost=3)
+        self.assertAlmostEqual(self.guard.total_spent, 3.0)
 
     def test_dangerous_word_blocked(self):
         self.assertFalse(self.guard.check_action("delete_database", amount=0))
