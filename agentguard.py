@@ -215,7 +215,7 @@ class AgentGuard:
         return True
 
         def protect(self, cost=0, cost_fn=None, verify_fn=None, require_approval=False):
-        def decorator(func):
+            def decorator(func):
             @wraps(func)
             def wrapper(*args, **kwargs):
                 estimated_cost = cost_fn(*args, **kwargs) if cost_fn else cost
