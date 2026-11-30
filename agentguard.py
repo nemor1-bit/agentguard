@@ -214,12 +214,11 @@ class AgentGuard:
         print(f"ALLOWED! '{action_name}' (Session total: ${self.total_spent:.2f}).")
         return True
 
-        def protect(self, cost=0, cost_fn=None, verify_fn=None, require_approval=False):
+            def protect(self, cost=0, cost_fn=None, verify_fn=None, require_approval=False):
         def decorator(func):
-            
-                def wrapper(*args, **kwargs):
-                    estimated_cost = cost_fn(*args, **kwargs) if cost_fn else cost
-                    action_name = f"{func.__name__}({args}, {kwargs})"
+            def wrapper(*args, **kwargs):
+                estimated_cost = cost_fn(*args, **kwargs) if cost_fn else cost
+                action_name = f"{func.__name__}({args}, {kwargs})"
 
                 if require_approval and func.__name__ not in self.require_approval_for:
                     self.require_approval_for.append(func.__name__)
@@ -240,6 +239,7 @@ class AgentGuard:
                 return result
             return wrapper
         return decorator
+
 
     def guard_openai_tool_call(self, tool_call, cost_map=None):
         cost_map = cost_map or {}
