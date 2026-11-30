@@ -6,37 +6,83 @@
     <title>AgentGuard | Enterprise AI Agent Governance</title>
     <style>
         body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 0; line-height: 1.6; }
-        .container { max-width: 720px; margin: 0 auto; padding: 60px 20px; text-align: center; }
+        .container { max-width: 960px; margin: 0 auto; padding: 60px 20px; text-align: center; }
         .badge { background: #1e293b; color: #38bdf8; padding: 6px 14px; border-radius: 20px; font-size: 14px; font-weight: 600; display: inline-block; margin-bottom: 20px; border: 1px solid #334155; }
         h1 { font-size: 42px; margin: 0 0 16px; letter-spacing: -1px; }
-        p.subtitle { font-size: 20px; color: #94a3b8; margin-bottom: 40px; }
-        .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 32px; margin-bottom: 32px; text-align: left; }
-        .card h3 { margin-top: 0; color: #38bdf8; }
-        ul { padding-left: 20px; color: #cbd5e1; }
-        li { margin-bottom: 10px; }
-        .btn { display: inline-block; background: #38bdf8; color: #0f172a; font-weight: 700; padding: 14px 28px; border-radius: 8px; text-decoration: none; font-size: 16px; margin: 8px; }
+        p.subtitle { font-size: 20px; color: #94a3b8; max-width: 680px; margin: 0 auto 48px; }
+        .pricing-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 24px; text-align: left; margin-bottom: 48px; }
+        .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 28px; display: flex; flex-direction: column; justify-content: space-between; }
+        .card.featured { border: 2px solid #38bdf8; position: relative; }
+        .tag { background: #38bdf8; color: #0f172a; font-size: 12px; font-weight: 700; padding: 4px 10px; border-radius: 12px; display: inline-block; margin-bottom: 12px; text-transform: uppercase; }
+        .card h3 { margin: 0 0 8px; font-size: 22px; color: #f8fafc; }
+        .price { font-size: 32px; font-weight: 800; color: #38bdf8; margin-bottom: 16px; }
+        .price span { font-size: 14px; font-weight: 400; color: #94a3b8; }
+        ul { padding-left: 18px; color: #cbd5e1; margin-bottom: 24px; }
+        li { margin-bottom: 10px; font-size: 15px; }
+        .btn { display: block; text-align: center; background: #38bdf8; color: #0f172a; font-weight: 700; padding: 14px 20px; border-radius: 8px; text-decoration: none; font-size: 16px; }
         .btn-outline { background: transparent; color: #f8fafc; border: 1px solid #475569; }
+        footer { border-top: 1px solid #1e293b; padding-top: 24px; color: #64748b; font-size: 13px; }
     </style>
 </head>
 <body>
     <div class="container">
-        <div class="badge">🛡️ Open-Core AI Security</div>
-        <h1>The Seatbelt for Enterprise AI Agents</h1>
-        <p class="subtitle">Stop autonomous AI agents from overspending, leaking data, or deleting production databases.</p>
-        
-        <a href="https://github.com:" class="btn">Join Enterprise Waitlist</a>
-        <a href="https://github.com" class="btn btn-outline">View Open-Source Code</a>
+        <div class="badge">🛡️ Open-Core AI Agent Security (v0.8)</div>
+        <h1>The Seatbelt for Production AI Agents</h1>
+        <p class="subtitle">Prevent runaway API spend, infinite loops, duplicate actions, and destructive tool calls—with zero external dependencies.</p>
 
-        <div class="card" style="margin-top: 48px;">
-            <h3>🏢 AgentGuard Enterprise Cloud</h3>
-            <p>Built on top of our free Apache 2.0 open-source core, designed for security and compliance teams:</p>
-            <ul>
-                <li><strong>Real-Time Kill-Switches:</strong> Instantly halt rogue agents across your entire organization.</li>
-                <li><strong>SOC2 & HIPAA Audit Trails:</strong> Tamper-proof logs of every API call, tool execution, and dollar spent.</li>
-                <li><strong>Role-Based Access Control (RBAC):</strong> Set granular spending and permission policies by team.</li>
-                <li><strong>Slack & PagerDuty Alerts:</strong> Get notified the second an agent attempts a blocked action.</li>
-            </ul>
+        <div class="pricing-grid">
+            <div class="card">
+                <div>
+                    <span class="tag" style="background:#334155; color:#cbd5e1;">Apache 2.0</span>
+                    <h3>Open-Source Core</h3>
+                    <div class="price">$0 <span>/ forever</span></div>
+                    <ul>
+                        <li>Per-action &amp; session spend caps</li>
+                        <li>Duplicate-action idempotency keys</li>
+                        <li>Infinite-loop rate limiting</li>
+                        <li>Verify-after-act post-checks</li>
+                        <li>Slack &amp; Discord webhook alerts</li>
+                    </ul>
+                </div>
+                <a href="https://github.com" class="btn btn-outline">Install via GitHub</a>
+            </div>
+
+            <div class="card featured">
+                <div>
+                    <span class="tag">Fastest Launch</span>
+                    <h3>Priority Setup &amp; Custom Policies</h3>
+                    <div class="price">$750 <span>one-time (incl. GST)</span></div>
+                    <ul>
+                        <li>1-on-1 architecture &amp; threat review</li>
+                        <li>Custom OpenAI / LangChain integration</li>
+                        <li>Tailored cost_fn &amp; verify_fn hooks</li>
+                        <li>Production Slack/PagerDuty alert setup</li>
+                        <li>30 days of direct founder support</li>
+                    </ul>
+                </div>
+                <a href="https://buy.stripe.com/00wbJ2ceT7yd9hA5oh3F600" class="btn">Book Setup Now</a>
+            </div>
+
+            <div class="card">
+                <div>
+                    <span class="tag" style="background:#334155; color:#38bdf8;">Coming Soon</span>
+                    <h3>Enterprise Cloud</h3>
+                    <div class="price">Custom <span>/ month</span></div>
+                    <ul>
+                        <li>Centralized multi-agent dashboard</li>
+                        <li>Global emergency kill-switch</li>
+                        <li>SOC2 &amp; HIPAA tamper-proof audit logs</li>
+                        <li>Role-Based Access Control (RBAC)</li>
+                        <li>Dedicated SLA &amp; security compliance</li>
+                    </ul>
+                </div>
+                <a href="https://github.com/issues/new?title=Enterprise%20Waitlist&body=Company%20Name:%0AWork%20Email:%0ANumber%20of%20AI%20Agents:" class="btn btn-outline">Join Waitlist</a>
+            </div>
         </div>
+
+        <footer>
+            AgentGuard is a trading name of [Your Company Name Pty Ltd] | ABN: [Your ABN] | Sydney, Australia
+        </footer>
     </div>
 </body>
 </html>
