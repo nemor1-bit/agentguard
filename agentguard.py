@@ -222,7 +222,7 @@ class AgentGuard:
                 action_name = f"{func.__name__}({args}, {kwargs})"
 
                 if require_approval and func.__name__ not in self.require_approval_for:
-                    sel5f.require_approval_for.append(func.__name__)
+                    self.require_approval_for.append(func.__name__)
 
                 if not self.check_action(action_name, amount=estimated_cost):
                     raise PermissionError(f"AgentGuard blocked execution of {func.__name__}")
