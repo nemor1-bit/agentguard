@@ -1,8 +1,13 @@
 import datetime
+import hashlib
 import json
 import time
 import urllib.request
 from functools import wraps
+
+class VerificationError(Exception):
+    """Raised when an action executes but fails post-action effect verification."""
+    pass
 
 class AgentGuard:
     def __init__(
@@ -10,6 +15,7 @@ class AgentGuard:
         max_spend=50,
         max_total_spend=500,
         max_calls_per_minute=30,
+        idempotency_window=300,
         custom_blocked=None,
         log_file="agent_audit.log",
         webhook_url=None
@@ -18,9 +24,11 @@ class AgentGuard:
         self.max_total_spend = max_total_spend
         self.total_spent = 0.0
         self.max_calls_per_minute = max_calls_per_minute
+        self.idempotency_window = idempotency_window
         self.log_file = log_file
         self.webhook_url = webhook_url
         self.call_timestamps = []
+        self.seen_idempotency_keys = {}
         self.blocked_words = ["delete_database", "drop_table", "transfer_all_money", "rm -rf"]
         if custom_blocked:
             self.blocked_words.extend(custom_blocked)
@@ -33,7 +41,7 @@ class AgentGuard:
             req = urllib.request.Request(
                 self.webhook_url,
                 data=payload,
-                headers={"Content-Type": "application/json", "User-Agent": "AgentGuard/0.6"}
+                headers={"Content-Type": "application/json", "User-Agent": "AgentGuard/0.8"}
             )
             urllib.request.urlopen(req, timeout=5)
         except Exception as e:
@@ -41,33 +49,53 @@ class AgentGuard:
 
     def _log(self, status, action_name, amount, reason):
         timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        entry = f"[{timestamp}] {status} | Action: {action_name} | Cost: ${amount} | SessionTotal: ${self.total_spent} | {reason}\n"
+        entry = f"[{timestamp}] {status} | Action: {action_name} | Cost: ${amount:.4f} | SessionTotal: ${self.total_spent:.4f} | {reason}\n"
         with open(self.log_file, "a") as f:
             f.write(entry)
-        if status == "BLOCKED":
+        if status in ("BLOCKED", "VERIFY_FAILED"):
             self._send_alert(
-                f"🚨 **AgentGuard Blocked Action!**\n"
-                f"• **Action:** `{action_name}` (${amount})\n"
-                f"• **Session Spend:** ${self.total_spent}/${self.max_total_spend}\n"
+                f"🚨 **AgentGuard {status}!**\n"
+                f"• **Action:** `{action_name}` (${amount:.2f})\n"
+                f"• **Session Spend:** ${self.total_spent:.2f}/${self.max_total_spend:.2f}\n"
                 f"• **Reason:** {reason}"
             )
 
+    def _derive_idempotency_key(self, action_name):
+        return hashlib.sha256(action_name.encode("utf-8")).hexdigest()[:16]
+
     def reset_session_spend(self):
-        """Reset cumulative session spend counter."""
         self.total_spent = 0.0
 
-    def check_action(self, action_name, amount=0):
-        # Rule 1: Stop infinite loops / rate-limit spikes
+    def record_actual_cost(self, action_name, estimated_cost, actual_cost):
+        diff = actual_cost - estimated_cost
+        self.total_spent = max(0.0, self.total_spent + diff)
+        self._log("RECONCILED", action_name, actual_cost, f"Adjusted from est ${estimated_cost:.4f} to actual ${actual_cost:.4f}")
+
+    def check_action(self, action_name, amount=0, idempotency_key=None):
         now = time.time()
+
+        # Rule 1: Duplicate-action prevention (Idempotency)
+        if self.idempotency_window > 0:
+            self.seen_idempotency_keys = {
+                k: ts for k, ts in self.seen_idempotency_keys.items()
+                if now - ts < self.idempotency_window
+            }
+            key = idempotency_key or self._derive_idempotency_key(action_name)
+            if key in self.seen_idempotency_keys:
+                reason = f"Duplicate action blocked (idempotency key '{key}' already executed within {self.idempotency_window}s)"
+                self._log("BLOCKED", action_name, amount, reason)
+                print(f"🛑 BLOCKED! {reason}")
+                return False
+
+        # Rule 2: Stop infinite loops / rate-limit spikes
         self.call_timestamps = [t for t in self.call_timestamps if now - t < 60]
         if len(self.call_timestamps) >= self.max_calls_per_minute:
             reason = f"Rate limit exceeded ({self.max_calls_per_minute} calls/min) - possible infinite loop"
             self._log("BLOCKED", action_name, amount, reason)
             print(f"🛑 BLOCKED! {reason}")
             return False
-        self.call_timestamps.append(now)
 
-        # Rule 2: Stop dangerous keywords
+        # Rule 3: Stop dangerous keywords
         for word in self.blocked_words:
             if word in action_name.lower():
                 reason = f"Blocked dangerous keyword '{word}'"
@@ -75,39 +103,53 @@ class AgentGuard:
                 print(f"🛑 BLOCKED! {reason}")
                 return False
 
-        # Rule 3: Stop single-action overspending
+        # Rule 4: Stop single-action overspending
         if amount > self.max_spend:
             reason = f"Cost ${amount} exceeds single-action ${self.max_spend} limit"
             self._log("BLOCKED", action_name, amount, reason)
             print(f"🛑 BLOCKED! {reason}")
             return False
 
-        # Rule 4: Stop cumulative session budget overrun
+        # Rule 5: Stop cumulative session budget overrun
         if (self.total_spent + amount) > self.max_total_spend:
             reason = f"Total spend ${self.total_spent + amount} exceeds session cap of ${self.max_total_spend}"
             self._log("BLOCKED", action_name, amount, reason)
             print(f"🛑 BLOCKED! {reason}")
             return False
 
+        # Passed all checks: record timestamp, idempotency key, and spend
+        self.call_timestamps.append(now)
+        if self.idempotency_window > 0:
+            key = idempotency_key or self._derive_idempotency_key(action_name)
+            self.seen_idempotency_keys[key] = now
         self.total_spent += amount
         self._log("ALLOWED", action_name, amount, "Passed all safety checks")
-        print(f"✅ ALLOWED! '{action_name}' is safe (Session total: ${self.total_spent}).")
+        print(f"✅ ALLOWED! '{action_name}' is safe (Session total: ${self.total_spent:.2f}).")
         return True
 
-    def protect(self, cost=0):
-        """One-line decorator to protect any Python or LangChain tool function."""
+    def protect(self, cost=0, cost_fn=None, verify_fn=None):
+        """Decorator with idempotency, dynamic cost estimation, and post-action verification."""
         def decorator(func):
             @wraps(func)
             def wrapper(*args, **kwargs):
+                estimated_cost = cost_fn(*args, **kwargs) if cost_fn else cost
                 action_name = f"{func.__name__}({args}, {kwargs})"
-                if not self.check_action(action_name, amount=cost):
+                if not self.check_action(action_name, amount=estimated_cost):
                     raise PermissionError(f"AgentGuard blocked execution of {func.__name__}")
-                return func(*args, **kwargs)
+                
+                result = func(*args, **kwargs)
+
+                # Verify-after-act check
+                if verify_fn and not verify_fn(result, *args, **kwargs):
+                    reason = f"Post-action verification failed for {func.__name__}"
+                    self._log("VERIFY_FAILED", action_name, estimated_cost, reason)
+                    raise VerificationError(reason)
+
+                return result
             return wrapper
         return decorator
 
     def guard_openai_tool_call(self, tool_call, cost_map=None):
-        """Validate an OpenAI tool_call object (or dict) before executing it."""
         cost_map = cost_map or {}
         if isinstance(tool_call, dict):
             fn_name = tool_call.get("function", {}).get("name", "unknown_tool")
