@@ -221,3 +221,34 @@ class AgentGuard:
                 if require_approval and func.__name__ not in self.require_approval_for:
                     self.require_approval_for.append(func.__name__)
 
+                if not self.check_action(action_name, amount=estimated_cost):
+                    raise PermissionError(f"AgentGuard blocked execution of {func.__name__}")
+
+                if self.dry_run:
+                    return {"dry_run": True, "action": func.__name__, "projected_cost": estimated_cost}
+
+                result = func(*args, **kwargs)
+
+                if verify_fn and not verify_fn(result, *args, **kwargs):
+                    reason = f"Post-action verification failed for {func.__name__}"
+                    self._log("VERIFY_FAILED", action_name, estimated_cost, reason)
+                    raise VerificationError(reason)
+
+                return result
+            return wrapper
+        return decorator
+
+    def guard_openai_tool_call(self, tool_call, cost_map=None):
+        cost_map = cost_map or {}
+        if isinstance(tool_call, dict):
+            fn_name = tool_call.get("function", {}).get("name", "unknown_tool")
+            fn_args = tool_call.get("function", {}).get("arguments", "")
+        else:
+            fn_name = getattr(tool_call.function, "name", "unknown_tool")
+            fn_args = getattr(tool_call.function, "arguments", "")
+
+        cost = cost_map.get(fn_name, 0)
+        action_signature = f"{fn_name}({fn_args})"
+        return self.check_action(action_signature, amount=cost)
+
+
