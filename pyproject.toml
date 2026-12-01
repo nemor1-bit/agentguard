@@ -3,12 +3,21 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "agentguard"
-version = "0.3.0"
-description = "The open-source seatbelt, alert system, and audit log for AI Agents."
+name = "agentguard-seatbelt"
+version = "1.0.1"
+description = "Zero-dependency runtime guardrails for AI agents: loop detection, dollar velocity caps, allowlists, and approval gates."
 readme = "README.md"
-requires-python = ">=3.8"
+requires-python = ">=3.9"
 license = {text = "Apache-2.0"}
 authors = [
-    {name = "nemor1-bit"}
+    {name = "Tipper Truck Solutions Pty Ltd"}
 ]
+keywords = ["ai", "agents", "llm", "guardrails", "safety", "openai", "rate-limit"]
+
+[project.urls]
+Homepage = "https://nemor1-bit.github.io/agentguard/"
+Repository = "https://github.com/nemor1-bit/agentguard"
+
+
+[tool.setuptools]
+py-modules = ["agentguard"]
