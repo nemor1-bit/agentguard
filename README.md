@@ -10,7 +10,8 @@ AgentGuard protects production AI agents from the quiet failures that dollar cap
 
 ### 📦 Installation
 ```bash
-pip install git+https://github.com/nemor1-bit/agentguard.git
+pip install agentguard-seatbelt
+
 
 ```
 
