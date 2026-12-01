@@ -1,5 +1,6 @@
 # 🛡️ AgentGuard
 ![Tests](https://github.com/nemor1-bit/agentguard/actions/workflows/tests.yml/badge.svg)
+[![PyPI version](https://img.shields.io/pypi/v/agentguard-seatbelt.svg)](pypi.org/project/agentguard-seatbelt/)
 
 
 **The zero-dependency runtime seatbelt, loop killer, and human-approval gate for AI Agents.**
