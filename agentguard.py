@@ -25,6 +25,8 @@ class AgentGuard:
         approval_callback=None,
         dry_run=False,
         log_file="agent_audit.log",
+        log_format="jsonl",
+
         webhook_url=None
     ):
         self.max_spend = max_spend
@@ -36,6 +38,8 @@ class AgentGuard:
         self.idempotency_window = idempotency_window
         self.allowed_tools = set(allowed_tools) if allowed_tools else None
         self.dry_run = dry_run
+        self.log_format = log_format
+
         self.dry_run_plan = []
         self.log_file = log_file
         self.webhook_url = webhook_url
@@ -62,17 +66,32 @@ class AgentGuard:
             urllib.request.urlopen(req, timeout=5)
         except Exception as e:
             print(f"Alert failed: {e}")
-
     def _log(self, status, action_name, amount, reason):
-        timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        mode = "DRY_RUN:" if self.dry_run else ""
-        entry = f"[{timestamp}] {mode}{status} | Action: {action_name} | Cost: ${amount:.4f} | SessionTotal: ${self.total_spent:.4f} | {reason}\n"
+        timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        if self.log_format == "jsonl":
+            record = {
+                "schema_version": "1.0",
+                "timestamp": timestamp,
+                "event": status,
+                "dry_run": self.dry_run,
+                "tool": self._extract_tool_name(action_name),
+                "action": action_name,
+                "cost": round(float(amount), 6),
+                "session_total": round(float(self.total_spent), 6),
+                "reason": reason
+            }
+            entry = json.dumps(record) + "\n"
+        else:
+            mode = "DRY_RUN:" if self.dry_run else ""
+            entry = f"[{timestamp}] {mode}{status} | Action: {action_name} | Cost: ${amount:.4f} | SessionTotal: ${self.total_spent:.4f} | {reason}\n"
         with open(self.log_file, "a") as f:
             f.write(entry)
         if status in ("BLOCKED", "VERIFY_FAILED", "APPROVAL_DENIED"):
             self._send_alert(
                 f"AgentGuard {status} | Action: {action_name} (${amount:.2f}) | Spend: ${self.total_spent:.2f}/${self.max_total_spend:.2f} | Reason: {reason}"
             )
+
+    
 
     def _derive_idempotency_key(self, action_name):
         return hashlib.sha256(action_name.encode("utf-8")).hexdigest()[:16]
