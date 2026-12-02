@@ -24,6 +24,8 @@ class AgentGuard:
         idempotency_window=300,
         allowed_tools=None,
         blocked_keywords=None,
+        custom_blocked=None,
+
         require_approval_for=None,
         approval_callback=None,
         dry_run=False,
@@ -44,6 +46,9 @@ class AgentGuard:
         self.blocked_keywords = blocked_keywords or [
             "rm -rf", "drop table", "delete from", "format c:", "shutdown"
         ]
+        if custom_blocked:
+         self.blocked_keywords.extend(custom_blocked)
+
         self.require_approval_for = set(require_approval_for or [])
         self.approval_callback = approval_callback
         self.dry_run = dry_run
