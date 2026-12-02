@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agentguard-seatbelt"
-version = "1.0.1"
+version = "1.1.0"
 description = "Zero-dependency runtime guardrails for AI agents: loop detection, dollar velocity caps, allowlists, and approval gates."
 readme = "README.md"
 requires-python = ">=3.9"
