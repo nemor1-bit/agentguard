@@ -18,6 +18,8 @@ class AgentGuard:
         max_spend=50.0,
         max_total_spend=500.0,
         max_spend_per_minute=None,
+        max_calls_per_minute=10,
+
         max_consecutive_repeats=3,
         idempotency_window=300,
         allowed_tools=None,
@@ -33,6 +35,9 @@ class AgentGuard:
         self.max_spend = max_spend
         self.max_total_spend = max_total_spend
         self.max_spend_per_minute = max_spend_per_minute
+        self.max_calls_per_minute = max_calls_per_minute
+
+
         self.max_consecutive_repeats = max_consecutive_repeats
         self.idempotency_window = idempotency_window
         self.allowed_tools = set(allowed_tools) if allowed_tools is not None else None
@@ -174,6 +179,12 @@ class AgentGuard:
             reason = f"Total spend ${self.total_spent + estimated_cost:.2f} exceeds session limit ${self.max_total_spend:.2f}"
             self._log("BLOCKED", action_name, estimated_cost, reason, idempotency_key=idempotency_key)
             raise AgentGuardError(reason)
+        if self.max_calls_per_minute is not None:
+            recent_calls = [t for t, _ in self.recent_actions if now - t <= 60.0]
+            if len(recent_calls) >= self.max_calls_per_minute:
+                reason = f"Rate limit exceeded: {self.max_calls_per_minute} calls/min"
+                self._log("BLOCKED", action_name, estimated_cost, reason, idempotency_key=idempotency_key)
+                raise AgentGuardError(reason)
 
         if self.max_spend_per_minute is not None:
             window_spend = sum(c for _, c in self.spend_timestamps)
