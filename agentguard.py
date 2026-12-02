@@ -1,72 +1,64 @@
-import time
-import json
-import hashlib
 import datetime
-import urllib.request
+import hashlib
+import json
 import os
+import time
+import urllib.request
 
-class AgentGuardError(Exception):
-    """Raised when an AI agent violates a configured safety or budget rule."""
+class VerificationError(Exception):
     pass
-class VerificationError(AgentGuardError):
-    """Raised when post-action verification fails."""
+
+class ApprovalDeniedError(PermissionError):
     pass
 
 class AgentGuard:
     def __init__(
         self,
-        max_spend=50.0,
-        max_total_spend=500.0,
+        max_spend=50,
+        max_total_spend=500,
         max_spend_per_minute=None,
-        max_calls_per_minute=10,
-
-        max_consecutive_repeats=3,
+        max_calls_per_minute=30,
+        max_consecutive_repeats=4,
         idempotency_window=300,
         allowed_tools=None,
-        blocked_keywords=None,
         custom_blocked=None,
-
         require_approval_for=None,
         approval_callback=None,
         dry_run=False,
-        webhook_url=None,
         log_file="agent_audit.log",
         log_format="jsonl",
+        webhook_url=None,
         persist_state=False,
     ):
         self.max_spend = max_spend
         self.max_total_spend = max_total_spend
         self.max_spend_per_minute = max_spend_per_minute
+        self.total_spent = 0.0
         self.max_calls_per_minute = max_calls_per_minute
-
-
         self.max_consecutive_repeats = max_consecutive_repeats
         self.idempotency_window = idempotency_window
-        self.allowed_tools = set(allowed_tools) if allowed_tools is not None else None
-        self.blocked_keywords = blocked_keywords or [
-            "rm -rf", "drop table", "delete from", "format c:", "shutdown"
-        ]
-        if custom_blocked:
-         self.blocked_keywords.extend(custom_blocked)
-
-        self.require_approval_for = set(require_approval_for or [])
-        self.approval_callback = approval_callback
+        self.allowed_tools = set(allowed_tools) if allowed_tools else None
         self.dry_run = dry_run
-        self.webhook_url = webhook_url
-        self.log_file = log_file
         self.log_format = log_format
         self.persist_state = persist_state
 
-        self.total_spent = 0.0
-        self.spend_timestamps = []
-        self.recent_actions = []
-        self.executed_hashes = {}
+        self.dry_run_plan = []
+        self.log_file = log_file
+        self.webhook_url = webhook_url
+        self.approval_callback = approval_callback
+        self.require_approval_for = require_approval_for or []
+        self.call_timestamps = []
+        self.spend_history = []
+        self.recent_tool_names = []
+        self.seen_idempotency_keys = {}
+        self.blocked_words = ["delete_database", "drop_table", "transfer_all_money", "rm -rf"]
+        if custom_blocked:
+            self.blocked_words.extend(custom_blocked)
 
         if self.persist_state:
             self._hydrate_from_log()
 
     def _hydrate_from_log(self):
-        """Reconstruct total_spent and active 60s velocity window from JSONL audit log on startup."""
         if not self.log_file or not os.path.exists(self.log_file):
             return
         now = time.time()
@@ -90,19 +82,18 @@ class AgentGuard:
                         ts_str = rec.get("timestamp")
                         if ts_str:
                             try:
-                                dt = datetime.datetime.fromisoformat(ts_str)
-                                ep = dt.timestamp()
-                                if now - ep <= 60.0:
+                                ep = datetime.datetime.fromisoformat(ts_str).timestamp()
+                                if now - ep < 60.0:
                                     recent_spends.append((ep, float(rec["cost"])))
                             except Exception:
                                 pass
             self.total_spent = last_total
-            self.spend_timestamps = recent_spends
+            self.spend_history = recent_spends
         except Exception:
             pass
 
     def _send_alert(self, message):
-        if not self.webhook_url:
+        if not self.webhook_url or self.dry_run:
             return
         try:
             payload = json.dumps({"text": message, "content": message}).encode("utf-8")
@@ -127,7 +118,7 @@ class AgentGuard:
                 "action": action_name,
                 "cost": round(float(amount), 6),
                 "session_total": round(float(self.total_spent), 6),
-                "reason": reason,
+                "reason": reason
             }
             if idempotency_key is not None:
                 record["idempotency_key"] = idempotency_key
@@ -147,92 +138,96 @@ class AgentGuard:
             )
 
     def _derive_idempotency_key(self, action_name):
-        return hashlib.sha256(action_name.encode()).hexdigest()[:16]
+        return hashlib.sha256(action_name.encode("utf-8")).hexdigest()[:16]
 
     def _extract_tool_name(self, action_name):
-        return action_name.split("(", 1)[0].strip()
+        parts = action_name.split("(", 1)
+        return parts.pop(0).strip()
 
-    def _clean_expired_state(self, now):
-        self.spend_timestamps = [(t, c) for t, c in self.spend_timestamps if now - t <= 60.0]
-        self.executed_hashes = {
-            k: v for k, v in self.executed_hashes.items() if now - v <= self.idempotency_window
+    def reset_session_spend(self):
+        self.total_spent = 0.0
+        self.spend_history = []
+        self.dry_run_plan = []
+
+    def get_dry_run_summary(self):
+        projected = sum(item["cost"] for item in self.dry_run_plan if item["would_allow"])
+        return {
+            "total_actions_evaluated": len(self.dry_run_plan),
+            "projected_spend": round(projected, 4),
+            "steps": self.dry_run_plan
         }
 
-    def check_action(self, action_name, estimated_cost=0.0, idempotency_key=None, reversible_until=None, settlement_ref=None):
+    def record_actual_cost(self, action_name, estimated_cost, actual_cost):
+        diff = actual_cost - estimated_cost
+        self.total_spent = max(0.0, self.total_spent + diff)
+        self._log("RECONCILED", action_name, actual_cost, f"Adjusted from est ${estimated_cost:.4f} to actual ${actual_cost:.4f}")
+
+    def _record_dry_run(self, action_name, amount, would_allow, reason):
+        if self.dry_run:
+            self.dry_run_plan.append({
+                "action": action_name,
+                "cost": amount,
+                "would_allow": would_allow,
+                "reason": reason
+            })
+
+    def check_action(self, action_name, amount=0, idempotency_key=None, reversible_until=None, settlement_ref=None):
         now = time.time()
-        self._clean_expired_state(now)
         tool_name = self._extract_tool_name(action_name)
 
         if self.allowed_tools is not None and tool_name not in self.allowed_tools:
-            reason = f"Tool '{tool_name}' is not in allowed_tools"
-            self._log("BLOCKED", action_name, estimated_cost, reason, idempotency_key=idempotency_key)
-            raise AgentGuardError(reason)
-
-        lower_action = action_name.lower()
-        for kw in self.blocked_keywords:
-            if kw.lower() in lower_action:
-                reason = f"Blocked keyword '{kw}' detected in action"
-                self._log("BLOCKED", action_name, estimated_cost, reason, idempotency_key=idempotency_key)
-                raise AgentGuardError(reason)
-
-        if estimated_cost > self.max_spend:
-            reason = f"Action cost ${estimated_cost:.2f} exceeds single-action limit ${self.max_spend:.2f}"
-            self._log("BLOCKED", action_name, estimated_cost, reason, idempotency_key=idempotency_key)
-            raise AgentGuardError(reason)
-
-        if self.total_spent + estimated_cost > self.max_total_spend:
-            reason = f"Total spend ${self.total_spent + estimated_cost:.2f} exceeds session limit ${self.max_total_spend:.2f}"
-            self._log("BLOCKED", action_name, estimated_cost, reason, idempotency_key=idempotency_key)
-            raise AgentGuardError(reason)
-        if self.max_calls_per_minute is not None:
-            recent_calls = [t for t, _ in self.recent_actions if now - t <= 60.0]
-            if len(recent_calls) >= self.max_calls_per_minute:
-                reason = f"Rate limit exceeded: {self.max_calls_per_minute} calls/min"
-                self._log("BLOCKED", action_name, estimated_cost, reason, idempotency_key=idempotency_key)
-                raise AgentGuardError(reason)
-
-        if self.max_spend_per_minute is not None:
-            window_spend = sum(c for _, c in self.spend_timestamps)
-            if window_spend + estimated_cost > self.max_spend_per_minute:
-                reason = f"Dollar velocity ${window_spend + estimated_cost:.2f}/min exceeds limit ${self.max_spend_per_minute:.2f}/min"
-                self._log("BLOCKED", action_name, estimated_cost, reason, idempotency_key=idempotency_key)
-                raise AgentGuardError(reason)
+            reason = f"Tool '{tool_name}' is not in allowed_tools allowlist"
+            self._log("BLOCKED", action_name, amount, reason, idempotency_key=idempotency_key)
+            self._record_dry_run(action_name, amount, False, reason)
+            print(f"BLOCKED! {reason}")
+            return False
 
         key = idempotency_key or self._derive_idempotency_key(action_name)
-        if key in self.executed_hashes:
-            reason = f"Duplicate action blocked within {self.idempotency_window}s idempotency window (key={key})"
-            self._log("BLOCKED", action_name, estimated_cost, reason, idempotency_key=key)
-            raise AgentGuardError(reason)
+        if self.idempotency_window > 0:
+            self.seen_idempotency_keys = {
+                k: ts for k, ts in self.seen_idempotency_keys.items()
+                if now - ts < self.idempotency_window
+            }
+            if key in self.seen_idempotency_keys:
+                reason = f"Duplicate action blocked (key '{key}' within {self.idempotency_window}s)"
+                self._log("BLOCKED", action_name, amount, reason, idempotency_key=key)
+                self._record_dry_run(action_name, amount, False, reason)
+                print(f"BLOCKED! {reason}")
+                return False
 
-        recent_tools = [t for _, t in self.recent_actions[-(self.max_consecutive_repeats - 1):]]
-        if self.max_consecutive_repeats > 1 and len(recent_tools) == self.max_consecutive_repeats - 1 and all(t == tool_name for t in recent_tools):
-            reason = f"Consecutive tool loop detected: '{tool_name}' called {self.max_consecutive_repeats} times in a row"
-            self._log("BLOCKED", action_name, estimated_cost, reason, idempotency_key=key)
-            raise AgentGuardError(reason)
+        if self.max_consecutive_repeats > 0:
+            trailing_repeats = 0
+            for prev_tool in reversed(self.recent_tool_names):
+                if prev_tool == tool_name:
+                    trailing_repeats += 1
+                else:
+                    break
+            if trailing_repeats >= self.max_consecutive_repeats:
+                reason = f"Consecutive loop detected ('{tool_name}' called {trailing_repeats + 1} times in a row)"
+                self._log("BLOCKED", action_name, amount, reason, idempotency_key=key)
+                self._record_dry_run(action_name, amount, False, reason)
+                print(f"BLOCKED! {reason}")
+                return False
 
-        if tool_name in self.require_approval_for or action_name in self.require_approval_for:
-            if not self.dry_run:
-                if not self.approval_callback or not self.approval_callback(action_name, estimated_cost):
-                    reason = f"Human approval denied or missing for '{action_name}'"
-                    self._log("APPROVAL_DENIED", action_name, estimated_cost, reason, idempotency_key=key)
-                    raise AgentGuardError(reason)
+        self.call_timestamps = [t for t in self.call_timestamps if now - t < 60]
+        if len(self.call_timestamps) >= self.max_calls_per_minute:
+            reason = f"Rate limit exceeded ({self.max_calls_per_minute} calls/min)"
+            self._log("BLOCKED", action_name, amount, reason, idempotency_key=key)
+            self._record_dry_run(action_name, amount, False, reason)
+            print(f"BLOCKED! {reason}")
+            return False
 
-        if not self.dry_run:
-            self.total_spent += estimated_cost
-            self.spend_timestamps.append((now, estimated_cost))
-            self.executed_hashes[key] = now
+        if self.max_spend_per_minute is not None:
+            self.spend_history = [(ts, cost) for ts, cost in self.spend_history if now - ts < 60]
+            window_spend = sum(cost for _, cost in self.spend_history)
+            if (window_spend + amount) > self.max_spend_per_minute:
+                reason = f"Spend velocity ${window_spend + amount:.2f}/min exceeds ${self.max_spend_per_minute:.2f}/min cap"
+                self._log("BLOCKED", action_name, amount, reason, idempotency_key=key)
+                self._record_dry_run(action_name, amount, False, reason)
+                print(f"BLOCKED! {reason}")
+                return False
 
-        self.recent_actions.append((now, tool_name))
-        self._log(
-            "ALLOWED",
-            action_name,
-            estimated_cost,
-            "OK",
-            idempotency_key=key,
-            reversible_until=reversible_until,
-            settlement_ref=settlement_ref,
-        )
-        return True
-
-    
-        
+        for word in self.blocked_words:
+            if word in action_name.lower():
+                reason = f"Blocked dangerous keyword '{word}'"
+                self._log("BLOCKED", action_name, amount, reason, idempotency_key=key)
