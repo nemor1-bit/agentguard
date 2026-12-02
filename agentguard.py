@@ -218,5 +218,5 @@ class AgentGuard:
         )
         return True
 
-    def record_actual_cost(self, action_name, estimated_cost, actual_cost):
+    
         
