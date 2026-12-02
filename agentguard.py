@@ -219,7 +219,4 @@ class AgentGuard:
         return True
 
     def record_actual_cost(self, action_name, estimated_cost, actual_cost):
-        diff = actual_cost - estimated_cost
-        if not self.dry_run:
-            self.total_spent += diff
-            if self.spend_timestamps:
+        
