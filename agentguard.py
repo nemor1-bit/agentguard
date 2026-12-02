@@ -8,6 +8,9 @@ import os
 class AgentGuardError(Exception):
     """Raised when an AI agent violates a configured safety or budget rule."""
     pass
+class VerificationError(AgentGuardError):
+    """Raised when post-action verification fails."""
+    pass
 
 class AgentGuard:
     def __init__(
@@ -25,7 +28,7 @@ class AgentGuard:
         webhook_url=None,
         log_file="agent_audit.log",
         log_format="jsonl",
-        persist_state=True,
+        persist_state=False,
     ):
         self.max_spend = max_spend
         self.max_total_spend = max_total_spend
