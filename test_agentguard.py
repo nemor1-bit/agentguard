@@ -121,7 +121,9 @@ class TestAgentGuard(unittest.TestCase):
         self.assertIn("EXECUTION_TIMEOUT", events)
 
     def test_persist_state_hydrates_spend_on_restart(self):
-        self.guard.check_action("paid_search", amount=25.0)
+        jsonl_guard = AgentGuard(max_spend=50, max_total_spend=100, log_file=self.test_log, log_format="jsonl")
+        jsonl_guard.check_action("paid_search", amount=25.0)
+
         restarted_guard = AgentGuard(
             max_spend=50,
             max_total_spend=100,
