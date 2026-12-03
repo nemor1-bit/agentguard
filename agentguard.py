@@ -227,7 +227,114 @@ class AgentGuard:
                 print(f"BLOCKED! {reason}")
                 return False
 
-        for word in self.blocked_words:
+                for word in self.blocked_words:
             if word in action_name.lower():
                 reason = f"Blocked dangerous keyword '{word}'"
                 self._log("BLOCKED", action_name, amount, reason, idempotency_key=key)
+                self._record_dry_run(action_name, amount, False, reason)
+                print(f"BLOCKED! {reason}")
+                return False
+
+        if amount > self.max_spend:
+            reason = f"Cost ${amount} exceeds single-action ${self.max_spend} limit"
+            self._log("BLOCKED", action_name, amount, reason, idempotency_key=key)
+            self._record_dry_run(action_name, amount, False, reason)
+            print(f"BLOCKED! {reason}")
+            return False
+
+        if (self.total_spent + amount) > self.max_total_spend:
+            reason = f"Total spend ${self.total_spent + amount:.2f} exceeds session ${self.max_total_spend} limit"
+            self._log("BLOCKED", action_name, amount, reason, idempotency_key=key)
+            self._record_dry_run(action_name, amount, False, reason)
+            print(f"BLOCKED! {reason}")
+            return False
+
+        if tool_name in self.require_approval_for or action_name in self.require_approval_for:
+            if not self.dry_run:
+                if not self.approval_callback or not self.approval_callback(action_name, amount):
+                    reason = f"Human approval denied or missing for '{action_name}'"
+                    self._log("APPROVAL_DENIED", action_name, amount, reason, idempotency_key=key)
+                    raise ApprovalDeniedError(reason)
+
+        if self.dry_run:
+            self.recent_tool_names.append(tool_name)
+            self.call_timestamps.append(now)
+            self._log("ALLOWED", action_name, amount, "DRY_RUN_PREVIEW", idempotency_key=key)
+            self._record_dry_run(action_name, amount, True, "DRY_RUN_PREVIEW")
+            return True
+
+        self.total_spent += amount
+        self.call_timestamps.append(now)
+        self.spend_history.append((now, amount))
+        self.recent_tool_names.append(tool_name)
+        if self.idempotency_window > 0:
+            self.seen_idempotency_keys[key] = now
+
+        self._log(
+            "ALLOWED",
+            action_name,
+            amount,
+            "OK",
+            idempotency_key=key,
+            reversible_until=reversible_until,
+            settlement_ref=settlement_ref,
+        )
+        return True
+
+    def protect(self, cost=0, cost_fn=None, verify_fn=None, reversible_until=None, settlement_ref=None):
+        def decorator(func):
+            def wrapper(*args, **kwargs):
+                action_name = f"{func.__name__}(args={args}, kwargs={kwargs})"
+                est_cost = float(cost_fn(*args, **kwargs)) if cost_fn else float(cost)
+                key = self._derive_idempotency_key(action_name)
+
+                if not self.check_action(
+                    action_name,
+                    amount=est_cost,
+                    idempotency_key=key,
+                    reversible_until=reversible_until,
+                    settlement_ref=settlement_ref,
+                ):
+                    raise PermissionError(f"AgentGuard blocked action: {action_name}")
+
+                if self.dry_run:
+                    return {"dry_run": True, "action": action_name, "estimated_cost": est_cost}
+
+                self._log("ATTEMPT_STARTED", action_name, est_cost, "Dispatching tool call", idempotency_key=key)
+                try:
+                    result = func(*args, **kwargs)
+                except TimeoutError as e:
+                    self._log(
+                        "EXECUTION_TIMEOUT",
+                        action_name,
+                        est_cost,
+                        f"Upstream call timed out (ambiguous network outcome—verify before retry): {e}",
+                        idempotency_key=key,
+                    )
+                    raise
+                except Exception as e:
+                    self._log(
+                        "EXECUTION_ERROR",
+                        action_name,
+                        est_cost,
+                        f"Tool raised exception: {e}",
+                        idempotency_key=key,
+                    )
+                    raise
+
+                if verify_fn and not verify_fn(result):
+                    reason = f"Post-action verification failed for '{action_name}'"
+                    self._log("VERIFY_FAILED", action_name, est_cost, reason, idempotency_key=key)
+                    raise VerificationError(reason)
+
+                return result
+            return wrapper
+        return decorator
+
+    def guard_openai_tool_call(self, tool_call, cost_map=None, default_cost=0):
+        cost_map = cost_map or {}
+        func_name = tool_call.get("function", {}).get("name", "unknown_tool")
+        raw_args = tool_call.get("function", {}).get("arguments", "{}")
+        action_name = f"{func_name}({raw_args})"
+        amount = cost_map.get(func_name, default_cost)
+        return self.check_action(action_name, amount=amount)
