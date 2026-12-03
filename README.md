@@ -16,7 +16,7 @@ pip install agentguard-seatbelt
 
 ```
 
-### ⚡ Quickstart (`v1.0`)
+### ⚡ Quickstart (`v1.1.1`)
 
 ```python
 from agentguard import AgentGuard
