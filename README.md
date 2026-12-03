@@ -42,6 +42,30 @@ def charge_card(user_id, amount):
 charge_card("usr_42", 25)  # Pauses for human approval -> executes -> verifies effect
 charge_card("usr_42", 25)  # 🛑 Blocked automatically (duplicate action within 300s)
 ```
+### What's New in `v1.1.1`
+
+- **Two-Phase Timeout Audit Lifecycle (`ATTEMPT_STARTED` -> `EXECUTION_TIMEOUT`):** Wrapped tools log `ATTEMPT_STARTED` with their `idempotency_key` before dispatch and `EXECUTION_TIMEOUT` on `TimeoutError`, distinguishing ambiguous upstream timeouts from confirmed executions.
+- **Opt-In Crash-Recovery Spend Hydration (`persist_state=True`):** Replays `agent_audit.log` on startup to restore `total_spent` and the active 60-second dollar velocity window across process restarts.
+- **Additive Dispute & Escrow Hooks (`reversible_until`, `settlement_ref`):** Stamp optional delayed-settlement metadata directly onto `schema_version: "1.0"` JSONL audit records without breaking downstream parsers.
+
+```python
+from agentguard import AgentGuard
+
+guard = AgentGuard(
+    max_spend=50.0,
+    max_total_spend=200.0,
+    max_spend_per_minute=60.0,
+    persist_state=True,  # Reconstructs spend & 60s velocity window from JSONL log on restart
+)
+
+@guard.protect(
+    cost=15.0,
+    reversible_until="2026-12-10T00:00:00Z",
+    settlement_ref="escrow_tx_991",
+)
+def settle_payment(invoice_id: str):
+    return {"paid": invoice_id}
+```
 
 ### ✨ Core Production Checks
 * **Aggregate Dollar-Velocity Caps (`max_spend_per_minute`):** Stops rapid spend bleed (e.g., ten $2 calls in 60 seconds) even when every single action is under `max_spend`.
