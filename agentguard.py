@@ -254,7 +254,7 @@ class AgentGuard:
                 if not self.approval_callback or not self.approval_callback(action_name, amount):
                     reason = f"Human approval denied or missing for '{action_name}'"
                     self._log("APPROVAL_DENIED", action_name, amount, reason, idempotency_key=key)
-                    raise ApprovalDeniedError(reason)
+                    return False
 
         if self.dry_run:
             self.recent_tool_names.append(tool_name)
