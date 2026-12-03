@@ -249,7 +249,8 @@ class AgentGuard:
             print(f"BLOCKED! {reason}")
             return False
 
-        if tool_name in self.require_approval_for or action_name in self.require_approval_for:
+        if any(req in tool_name or req in action_name for req in self.require_approval_for):
+
             if not self.dry_run:
                 if not self.approval_callback or not self.approval_callback(action_name, amount):
                     reason = f"Human approval denied or missing for '{action_name}'"
