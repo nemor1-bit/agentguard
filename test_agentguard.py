@@ -104,6 +104,54 @@ class TestAgentGuard(unittest.TestCase):
 
         self.assertTrue(self.guard.guard_openai_tool_call(safe_call, cost_map))
         self.assertFalse(self.guard.guard_openai_tool_call(risky_call, cost_map))
+    def test_timeout_audit_lifecycle_logged(self):
+        import json
+
+        @self.guard.protect(cost=5.0)
+        def slow_api_call(endpoint):
+            raise TimeoutError("Upstream API timed out")
+
+        with self.assertRaises(TimeoutError):
+            slow_api_call("/v1/charge")
+
+        with open(self.test_log, "r") as f:
+            events = [json.loads(line)["event"] for line in f if line.strip()]
+
+        self.assertIn("ATTEMPT_STARTED", events)
+        self.assertIn("EXECUTION_TIMEOUT", events)
+
+    def test_persist_state_hydrates_spend_on_restart(self):
+        self.guard.check_action("paid_search", amount=25.0)
+        restarted_guard = AgentGuard(
+            max_spend=50,
+            max_total_spend=100,
+            max_spend_per_minute=30,
+            log_file=self.test_log,
+            persist_state=True,
+        )
+        self.assertAlmostEqual(restarted_guard.total_spent, 25.0)
+        self.assertFalse(restarted_guard.check_action("paid_search_2", amount=10.0))
+
+    def test_delayed_settlement_metadata_logged(self):
+        import json
+
+        @self.guard.protect(
+            cost=12.0,
+            reversible_until="2026-12-10T00:00:00Z",
+            settlement_ref="escrow_tx_991",
+        )
+        def hold_escrow(order_id):
+            return {"status": "held", "order_id": order_id}
+
+        res = hold_escrow("ord_123")
+        self.assertEqual(res["status"], "held")
+
+        with open(self.test_log, "r") as f:
+            records = [json.loads(line) for line in f if line.strip()]
+
+        allowed = [r for r in records if r["event"] == "ALLOWED"][-1]
+        self.assertEqual(allowed["reversible_until"], "2026-12-10T00:00:00Z")
+        self.assertEqual(allowed["settlement_ref"], "escrow_tx_991")
 
 if __name__ == "__main__":
     unittest.main()
