@@ -227,8 +227,8 @@ class AgentGuard:
                 print(f"BLOCKED! {reason}")
                 return False
 
-                for word in self.blocked_words:
-            if word in action_name.lower():
+        for word in self.blocked_words:
+                if word in action_name.lower():
                 reason = f"Blocked dangerous keyword '{word}'"
                 self._log("BLOCKED", action_name, amount, reason, idempotency_key=key)
                 self._record_dry_run(action_name, amount, False, reason)
