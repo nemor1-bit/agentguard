@@ -1,5 +1,6 @@
 import datetime
 import hashlib
+import inspect
 import json
 import os
 import time
@@ -64,6 +65,7 @@ class AgentGuard:
         now = time.time()
         last_total = 0.0
         recent_spends = []
+        restored_keys = {}
         try:
             with open(self.log_file, "r") as f:
                 for line in f:
@@ -78,17 +80,28 @@ class AgentGuard:
                         continue
                     if "session_total" in rec:
                         last_total = float(rec["session_total"])
-                    if rec.get("event") == "ALLOWED" and float(rec.get("cost", 0.0)) > 0:
-                        ts_str = rec.get("timestamp")
-                        if ts_str:
-                            try:
-                                ep = datetime.datetime.fromisoformat(ts_str).timestamp()
-                                if now - ep < 60.0:
-                                    recent_spends.append((ep, float(rec["cost"])))
-                            except Exception:
-                                pass
+                    ev = rec.get("event")
+                    ts_str = rec.get("timestamp")
+                    ep = None
+                    if ts_str:
+                        try:
+                            ep = datetime.datetime.fromisoformat(ts_str).timestamp()
+                        except Exception:
+                            ep = None
+                    if ep is not None:
+                        if ev == "ALLOWED" and float(rec.get("cost", 0.0)) > 0:
+                            if now - ep < 60.0:
+                                recent_spends.append((ep, float(rec["cost"])))
+                        if (
+                            self.idempotency_window > 0
+                            and ev in ("ALLOWED", "ATTEMPT_STARTED")
+                            and rec.get("idempotency_key")
+                            and (now - ep < self.idempotency_window)
+                        ):
+                            restored_keys[rec["idempotency_key"]] = ep
             self.total_spent = last_total
             self.spend_history = recent_spends
+            self.seen_idempotency_keys = restored_keys
         except Exception:
             pass
 
@@ -100,7 +113,7 @@ class AgentGuard:
             req = urllib.request.Request(
                 self.webhook_url,
                 data=payload,
-                headers={"Content-Type": "application/json", "User-Agent": "AgentGuard/1.1"}
+                headers={"Content-Type": "application/json", "User-Agent": "AgentGuard/1.1.2"}
             )
             urllib.request.urlopen(req, timeout=5)
         except Exception as e:
@@ -216,7 +229,6 @@ class AgentGuard:
             self._record_dry_run(action_name, amount, False, reason)
             print(f"BLOCKED! {reason}")
             return False
-
         if self.max_spend_per_minute is not None:
             self.spend_history = [(ts, cost) for ts, cost in self.spend_history if now - ts < 60]
             window_spend = sum(cost for _, cost in self.spend_history)
@@ -250,7 +262,6 @@ class AgentGuard:
             return False
 
         if any(req in tool_name or req in action_name for req in self.require_approval_for):
-
             if not self.dry_run:
                 if not self.approval_callback or not self.approval_callback(action_name, amount):
                     reason = f"Human approval denied or missing for '{action_name}'"
@@ -282,12 +293,29 @@ class AgentGuard:
         )
         return True
 
-    def protect(self, cost=0, cost_fn=None, verify_fn=None, reversible_until=None, settlement_ref=None):
+    def protect(
+        self,
+        cost=0,
+        cost_fn=None,
+        verify_fn=None,
+        reversible_until=None,
+        settlement_ref=None,
+        idempotency_key_fn=None,
+        pass_idempotency_key=False,
+    ):
         def decorator(func):
+            sig = inspect.signature(func)
+            accepts_idem_kwarg = "idempotency_key" in sig.parameters
+            verify_params = len(inspect.signature(verify_fn).parameters) if verify_fn else 0
+
             def wrapper(*args, **kwargs):
                 action_name = f"{func.__name__}(args={args}, kwargs={kwargs})"
                 est_cost = float(cost_fn(*args, **kwargs)) if cost_fn else float(cost)
-                key = self._derive_idempotency_key(action_name)
+                key = (
+                    str(idempotency_key_fn(*args, **kwargs))
+                    if idempotency_key_fn is not None
+                    else self._derive_idempotency_key(action_name)
+                )
 
                 if not self.check_action(
                     action_name,
@@ -301,9 +329,13 @@ class AgentGuard:
                 if self.dry_run:
                     return {"dry_run": True, "action": action_name, "estimated_cost": est_cost}
 
+                call_kwargs = dict(kwargs)
+                if (accepts_idem_kwarg or pass_idempotency_key) and "idempotency_key" not in call_kwargs:
+                    call_kwargs["idempotency_key"] = key
+
                 self._log("ATTEMPT_STARTED", action_name, est_cost, "Dispatching tool call", idempotency_key=key)
                 try:
-                    result = func(*args, **kwargs)
+                    result = func(*args, **call_kwargs)
                 except TimeoutError as e:
                     self._log(
                         "EXECUTION_TIMEOUT",
@@ -323,10 +355,12 @@ class AgentGuard:
                     )
                     raise
 
-                if verify_fn and not verify_fn(result):
-                    reason = f"Post-action verification failed for '{action_name}'"
-                    self._log("VERIFY_FAILED", action_name, est_cost, reason, idempotency_key=key)
-                    raise VerificationError(reason)
+                if verify_fn:
+                    verified = verify_fn(result) if verify_params <= 1 else verify_fn(result, *args, **kwargs)
+                    if not verified:
+                        reason = f"Post-action verification failed for '{action_name}'"
+                        self._log("VERIFY_FAILED", action_name, est_cost, reason, idempotency_key=key)
+                        raise VerificationError(reason)
 
                 return result
             return wrapper
