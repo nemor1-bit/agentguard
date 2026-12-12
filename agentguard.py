@@ -358,7 +358,7 @@ class AgentGuard:
         )
         return True
 
-    def protect(
+        def protect(
         self,
         cost=0,
         cost_fn=None,
@@ -398,3 +398,44 @@ class AgentGuard:
                 if (accepts_idem_kwarg or pass_idempotency_key) and "idempotency_key" not in call_kwargs:
                     call_kwargs["idempotency_key"] = key
 
+                self._log("ATTEMPT_STARTED", action_name, est_cost, "Dispatching tool call", idempotency_key=key)
+                try:
+                    result = func(*args, **call_kwargs)
+                except TimeoutError as e:
+                    self._log(
+                        "EXECUTION_TIMEOUT",
+                        action_name,
+                        est_cost,
+                        f"Upstream call timed out (ambiguous network outcome—verify before retry): {e}",
+                        idempotency_key=key,
+                    )
+                    raise
+                except Exception as e:
+                    self._log(
+                        "EXECUTION_ERROR",
+                        action_name,
+                        est_cost,
+                        f"Tool raised exception: {e}",
+                        idempotency_key=key,
+                    )
+                    raise
+
+                if verify_fn:
+                    verified = verify_fn(result) if verify_params <= 1 else verify_fn(result, *args, **kwargs)
+                    if not verified:
+                        reason = f"Post-action verification failed for '{action_name}'"
+                        self._log("VERIFY_FAILED", action_name, est_cost, reason, idempotency_key=key)
+                        raise VerificationError(reason)
+
+                self._log("ATTEMPT_COMPLETED", action_name, est_cost, "Completed", idempotency_key=key)
+                return result
+            return wrapper
+        return decorator
+
+    def guard_openai_tool_call(self, tool_call, cost_map=None, default_cost=0):
+        cost_map = cost_map or {}
+        func_name = tool_call.get("function", {}).get("name", "unknown_tool")
+        raw_args = tool_call.get("function", {}).get("arguments", "{}")
+        action_name = f"{func_name}({raw_args})"
+        amount = cost_map.get(func_name, default_cost)
+        return self.check_action(action_name, amount=amount)
