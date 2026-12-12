@@ -1,88 +1,219 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>AgentGuard | Enterprise AI Agent Governance</title>
-    <style>
-        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 0; line-height: 1.6; }
-        .container { max-width: 960px; margin: 0 auto; padding: 60px 20px; text-align: center; }
-        .badge { background: #1e293b; color: #38bdf8; padding: 6px 14px; border-radius: 20px; font-size: 14px; font-weight: 600; display: inline-block; margin-bottom: 20px; border: 1px solid #334155; }
-        h1 { font-size: 42px; margin: 0 0 16px; letter-spacing: -1px; }
-        p.subtitle { font-size: 20px; color: #94a3b8; max-width: 680px; margin: 0 auto 48px; }
-        .pricing-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 24px; text-align: left; margin-bottom: 48px; }
-        .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 28px; display: flex; flex-direction: column; justify-content: space-between; }
-        .card.featured { border: 2px solid #38bdf8; position: relative; }
-        .tag { background: #38bdf8; color: #0f172a; font-size: 12px; font-weight: 700; padding: 4px 10px; border-radius: 12px; display: inline-block; margin-bottom: 12px; text-transform: uppercase; }
-        .card h3 { margin: 0 0 8px; font-size: 22px; color: #f8fafc; }
-        .price { font-size: 32px; font-weight: 800; color: #38bdf8; margin-bottom: 16px; }
-        .price span { font-size: 14px; font-weight: 400; color: #94a3b8; }
-        ul { padding-left: 18px; color: #cbd5e1; margin-bottom: 24px; }
-        li { margin-bottom: 10px; font-size: 15px; }
-        .btn { display: block; text-align: center; background: #38bdf8; color: #0f172a; font-weight: 700; padding: 14px 20px; border-radius: 8px; text-decoration: none; font-size: 16px; }
-        .btn-outline { background: transparent; color: #f8fafc; border: 1px solid #475569; }
-        footer { border-top: 1px solid #1e293b; padding-top: 24px; color: #64748b; font-size: 13px; }
-    </style>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AgentGuard | Runtime Seatbelt for Production AI Agents</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --card: #121826;
+      --border: #232d42;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --accent: #38bdf8;
+      --green: #34d399;
+      --red: #f87171;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      padding: 2rem 1.25rem;
+    }
+    .container { max-width: 1080px; margin: 0 auto; }
+    .hero { text-align: center; max-width: 780px; margin: 1.5rem auto 3.5rem; }
+    .badge {
+      display: inline-block;
+      background: rgba(56, 189, 248, 0.12);
+      color: var(--accent);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      padding: 0.35rem 0.9rem;
+      border-radius: 999px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      margin-bottom: 1.25rem;
+    }
+    h1 { font-size: clamp(2rem, 4vw, 3.1rem); line-height: 1.15; margin-bottom: 1rem; }
+    .subtitle { color: var(--muted); font-size: 1.15rem; margin-bottom: 1.75rem; }
+    .install-box {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.75rem;
+      background: #06090f;
+      border: 1px solid var(--border);
+      padding: 0.75rem 1.25rem;
+      border-radius: 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.95rem;
+      color: var(--green);
+    }
+    .license-note { color: var(--muted); font-size: 0.85rem; margin-top: 0.6rem; }
+
+    /* Terminal Demo */
+    .terminal {
+      background: #06090f;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      text-align: left;
+      padding: 1.25rem;
+      margin: 2rem auto 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.85rem;
+      overflow-x: auto;
+    }
+    .term-line { margin-bottom: 0.35rem; }
+    .c-muted { color: #6b7280; }
+    .c-ok { color: var(--green); }
+    .c-block { color: var(--red); }
+
+    /* Pricing / Tiers */
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 1.5rem;
+      margin-bottom: 4rem;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 2rem;
+      display: flex;
+      flex-direction: column;
+    }
+    .card.featured {
+      border-color: var(--accent);
+      box-shadow: 0 0 30px rgba(56, 189, 248, 0.12);
+    }
+    .tag {
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--accent);
+      font-weight: 700;
+      margin-bottom: 0.5rem;
+    }
+    .card h3 { font-size: 1.35rem; margin-bottom: 0.4rem; }
+    .price { font-size: 1.75rem; font-weight: 700; margin-bottom: 0.25rem; }
+    .price-sub { color: var(--muted); font-size: 0.88rem; margin-bottom: 1.25rem; }
+    ul { list-style: none; margin-bottom: 2rem; flex-grow: 1; }
+    li {
+      padding-left: 1.35rem;
+      position: relative;
+      margin-bottom: 0.65rem;
+      color: #d1d5db;
+      font-size: 0.95rem;
+    }
+    li::before {
+      content: "✓";
+      position: absolute;
+      left: 0;
+      color: var(--green);
+      font-weight: bold;
+    }
+    .btn {
+      display: block;
+      text-align: center;
+      padding: 0.8rem 1rem;
+      border-radius: 8px;
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 0.95rem;
+      border: 1px solid var(--border);
+      color: var(--text);
+      transition: 0.15s ease;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .btn.primary {
+      background: var(--accent);
+      color: #06090f;
+      border-color: var(--accent);
+    }
+    .btn.primary:hover { background: #7dd3fc; }
+    footer {
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.85rem;
+      border-top: 1px solid var(--border);
+      padding-top: 2rem;
+    }
+  </style>
 </head>
 <body>
-    <div class="container">
-        <div class="badge">🛡️ Open-Core AI Agent Security (v1.0.1 • Live on PyPI)</div>
-        <h1>The Seatbelt for Production AI Agents</h1>
-        <p class="subtitle">Prevent runaway API spend, infinite loops, duplicate actions, and destructive tool calls—with zero external dependencies.</p>
-        <div style="background:#1e293b;...">$ pip install agentguard-seatbelt</div>
-        <div class="pricing-grid">
-            <div class="card">
-                <div>
-                    <span class="tag" style="background:#334155; color:#cbd5e1;">Apache 2.0</span>
-                    <h3>Open-Source Core</h3>
-                    <div class="price">$0 <span>/ forever</span></div>
-                    <ul>
-                        <li>Per-action &amp; session spend caps</li>
-                        <li>Duplicate-action idempotency keys</li>
-                        <li>Infinite-loop rate limiting</li>
-                        <li>Verify-after-act post-checks</li>
-                        <li>Slack &amp; Discord webhook alerts</li>
-                    </ul>
-                </div>
-                <a href="https://github.com/nemor1-bit/agentguard" class="btn btn-outline">View Source on GitHub</a>
-            </div>
+  <div class="container">
+    <section class="hero">
+      <div class="badge">🛡 Open-Core AI Agent Runtime Seatbelt • v1.1.1 Live on PyPI</div>
+      <h1>The Seatbelt for Production AI Agents</h1>
+      <p class="subtitle">
+        Stop runaway API spend, infinite tool loops, duplicate charges after timeouts, and unapproved side effects—with zero external dependencies.
+      </p>
+      <div class="install-box">$ pip install agentguard-seatbelt</div>
+      <div class="license-note">Apache 2.0 • Python &ge; 3.9 • Zero Dependencies</div>
 
-            <div class="card featured">
-                <div>
-                    <span class="tag">Fastest Launch</span>
-                    <h3>Priority Setup &amp; Custom Policies</h3>
-                    <div class="price">$750 <span>one-time (incl. GST)</span></div>
-                    <ul>
-                        <li>1-on-1 architecture &amp; threat review</li>
-                        <li>Custom OpenAI / LangChain integration</li>
-                        <li>Tailored cost_fn &amp; verify_fn hooks</li>
-                        <li>Production Slack/PagerDuty alert setup</li>
-                        <li>30 days of direct founder support</li>
-                    </ul>
-                </div>
-                <a href="https://buy.stripe.com/00wbJ2ceT7yd9hA5oh3F600" class="btn">Book Setup Now</a>
-            </div>
+      <div class="terminal">
+        <div class="term-line c-muted"># Worker restarts mid-run &mdash; persist_state=True hydrates spend &amp; idempotency keys</div>
+        <div class="term-line c-ok">[ALLOW] charge_card("usr_42", 25.00) &rarr; approved &amp; verified (tx_991)</div>
+        <div class="term-line c-block">[BLOCK] charge_card("usr_42", 25.00) &rarr; DuplicateActionError (within 300s window)</div>
+        <div class="term-line c-block">[BLOCK] search_docs("retry...") &rarr; LoopDetectedError (4 consecutive repeats)</div>
+      </div>
+    </section>
 
-            <div class="card">
-                <div>
-                    <span class="tag" style="background:#334155; color:#38bdf8;">Coming Soon</span>
-                    <h3>Enterprise Cloud</h3>
-                    <div class="price">Custom <span>/ month</span></div>
-                    <ul>
-                        <li>Centralized multi-agent dashboard</li>
-                        <li>Global emergency kill-switch</li>
-                        <li>SOC2 &amp; HIPAA tamper-proof audit logs</li>
-                        <li>Role-Based Access Control (RBAC)</li>
-                        <li>Dedicated SLA &amp; security compliance</li>
-                    </ul>
-                </div>
-                <a href="https://github.com/issues/new?title=Enterprise%20Waitlist&body=Company%20Name:%0AWork%20Email:%0ANumber%20of%20AI%20Agents:" class="btn btn-outline">Join Waitlist</a>
-            </div>
-        </div>
+    <section class="grid">
+      <!-- Tier 1: Open Source -->
+      <div class="card">
+        <div class="tag">Open-Source Core</div>
+        <h3>agentguard-seatbelt</h3>
+        <div class="price">$0</div>
+        <div class="price-sub">Free forever • Apache 2.0</div>
+        <ul>
+          <li>Per-action, session &amp; per-minute velocity caps</li>
+          <li>Crash-recovery spend hydration (<code>persist_state=True</code>)</li>
+          <li>Duplicate-action idempotency &amp; timeout audit lifecycle</li>
+          <li>Consecutive tool-loop killer &amp; strict allowlists</li>
+          <li>Dry-run shadow mode &amp; Slack/Discord alerts</li>
+        </ul>
+        <a href="https://github.com" class="btn">View Source on GitHub</a>
+      </div>
 
-        <footer>
-            AgentGuard is a trading name of [Tipper Truck Solutions Pty Ltd] | ABN: [60688763340] | Sydney, Australia
-        </footer>
-    </div>
+      <!-- Tier 2: Free Design Partner -->
+      <div class="card featured">
+        <div class="tag">Early Adopters • 3 Spots Left</div>
+        <h3>Free Design Partner Rollout</h3>
+        <div class="price">$0</div>
+        <div class="price-sub">In exchange for honest feedback &amp; a quote</div>
+        <ul>
+          <li>45-min production agent failure &amp; spend review</li>
+          <li>Custom OpenAI / LangChain / MCP wrapper PR</li>
+          <li>Tailored <code>cost_fn</code>, <code>persist_state</code> &amp; <code>verify_fn</code> hooks</li>
+          <li>Slack or PagerDuty alert wiring</li>
+          <li>Direct founder support channel</li>
+        </ul>
+        <a href="mailto:Tippertrucksolutions@https://hotmail.com" class="btn primary">Claim Free Setup Spot</a>
+      </div>
+
+      <!-- Tier 3: Enterprise -->
+      <div class="card">
+        <div class="tag">Coming Soon</div>
+        <h3>Enterprise Cloud</h3>
+        <div class="price">Custom</div>
+        <div class="price-sub">For multi-agent fleets at scale</div>
+        <ul>
+          <li>Distributed Redis idempotency across workers</li>
+          <li>Global emergency kill-switch &amp; central dashboard</li>
+          <li>SOC2 &amp; HIPAA tamper-evident audit exports</li>
+          <li>Role-Based Access Control (RBAC) &amp; SSO</li>
+          <li>Dedicated SLA &amp; security compliance</li>
+        </ul>
+        <a href="mailto:Tippertrucksolutions@https://hotmail.com" class="btn">Join Waitlist</a>
+      </div>
+    </section>
+
+    <footer>
+      &copy; 2026 AgentGuard &bull; Sydney, Australia &bull; ABN 60 688 763 340
+    </footer>
+  </div>
 </body>
 </html>
