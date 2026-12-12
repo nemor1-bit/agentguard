@@ -79,10 +79,7 @@ def settle_payment(invoice_id: str):
 * **Verify-After-Act (`verify_fn`):** Runs a lightweight post-execution check to catch silent failures when an agent reports success without the real-world effect occurring.
 * **Two-Phase Variable Cost Accounting:** Supports dynamic pre-flight `cost_fn` estimation plus `record_actual_cost()` post-call reconciliation.
 * **OpenAI Tool Validation & Alerts:** Native `guard_openai_tool_call()`, keyword kill-switches, timestamped audit logs, and Slack/Discord alerts.
-* ### 🏢 Enterprise Cloud & Priority Setup
-* Need distributed Redis idempotency, SOC2 compliance logs, and RBAC for 10,000+ agents? [Join the Enterprise Waitlist](https://nemor1-bit.github.io/agentguard/).
-* Need hands-on help wiring AgentGuard into your production OpenAI or LangChain agents? [Book a Priority Setup & Custom Guardrails session ($750)](https://buy.stripe.com/00wbJ2ceT7yd9hA5oh3F600).
+### 🏢 Free Design Partner Rollout & Enterprise Cloud
 
-
-
-
+- **Early Adopters (3 Spots Left):** Running OpenAI, LangChain, or MCP agents in production? Book a **free 45-minute guardrail review & custom wrapper PR** (tailored `cost_fn`, `persist_state`, `verify_fn`, and Slack/PagerDuty alerts) in exchange for honest feedback and a quote. [Claim a free setup spot](https://nemor1-bit.github.io/agentguard/) or email `Tippertrucksolutions@hotmail.com`.
+- **Enterprise Cloud (Coming Soon):** Need distributed Redis idempotency, SOC2/HIPAA tamper-evident audit logs, global kill-switches, and RBAC for multi-agent fleets? [Join the Enterprise Waitlist](https://nemor1-bit.github.io/agentguard/).
