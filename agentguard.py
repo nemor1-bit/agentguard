@@ -30,6 +30,7 @@ class AgentGuard:
         log_format="jsonl",
         webhook_url=None,
         persist_state=False,
+        reconcile_fn=None,
     ):
         self.max_spend = max_spend
         self.max_total_spend = max_total_spend
@@ -42,6 +43,7 @@ class AgentGuard:
         self.dry_run = dry_run
         self.log_format = log_format
         self.persist_state = persist_state
+        self.reconcile_fn = reconcile_fn
 
         self.dry_run_plan = []
         self.log_file = log_file
@@ -52,6 +54,7 @@ class AgentGuard:
         self.spend_history = []
         self.recent_tool_names = []
         self.seen_idempotency_keys = {}
+        self.unresolved_attempts = {}
         self.blocked_words = ["delete_database", "drop_table", "transfer_all_money", "rm -rf"]
         if custom_blocked:
             self.blocked_words.extend(custom_blocked)
@@ -66,6 +69,7 @@ class AgentGuard:
         last_total = 0.0
         recent_spends = []
         restored_keys = {}
+        in_flight = {}
         try:
             with open(self.log_file, "r") as f:
                 for line in f:
@@ -81,6 +85,7 @@ class AgentGuard:
                     if "session_total" in rec:
                         last_total = float(rec["session_total"])
                     ev = rec.get("event")
+                    key = rec.get("idempotency_key")
                     ts_str = rec.get("timestamp")
                     ep = None
                     if ts_str:
@@ -95,13 +100,44 @@ class AgentGuard:
                         if (
                             self.idempotency_window > 0
                             and ev in ("ALLOWED", "ATTEMPT_STARTED")
-                            and rec.get("idempotency_key")
+                            and key
                             and (now - ep < self.idempotency_window)
                         ):
-                            restored_keys[rec["idempotency_key"]] = ep
+                            restored_keys[key] = ep
+                    if key:
+                        if ev == "ATTEMPT_STARTED":
+                            in_flight[key] = rec
+                        elif ev in ("ATTEMPT_COMPLETED", "EXECUTION_ERROR", "RECONCILED"):
+                            in_flight.pop(key, None)
+
             self.total_spent = last_total
             self.spend_history = recent_spends
             self.seen_idempotency_keys = restored_keys
+            self.unresolved_attempts = dict(in_flight)
+
+            if self.reconcile_fn and in_flight:
+                for key, rec in list(in_flight.items()):
+                    est_cost = float(rec.get("cost", 0.0))
+                    action_name = rec.get("action", key)
+                    try:
+                        outcome = self.reconcile_fn(key, rec)
+                    except Exception:
+                        continue
+                    if outcome is False:
+                        self.total_spent = max(0.0, self.total_spent - est_cost)
+                        self.seen_idempotency_keys.pop(key, None)
+                        self.unresolved_attempts.pop(key, None)
+                        self._log("RECONCILED", action_name, 0.0, f"Unresolved attempt '{key}' did not settle; released ${est_cost:.4f}", idempotency_key=key)
+                    elif isinstance(outcome, (int, float)) and not isinstance(outcome, bool):
+                        actual = float(outcome)
+                        self.total_spent = max(0.0, self.total_spent + (actual - est_cost))
+                        if actual == 0.0:
+                            self.seen_idempotency_keys.pop(key, None)
+                        self.unresolved_attempts.pop(key, None)
+                        self._log("RECONCILED", action_name, actual, f"Unresolved attempt '{key}' settled at ${actual:.4f}", idempotency_key=key)
+                    elif outcome is True:
+                        self.unresolved_attempts.pop(key, None)
+                        self._log("RECONCILED", action_name, est_cost, f"Unresolved attempt '{key}' confirmed settled (${est_cost:.4f})", idempotency_key=key)
         except Exception:
             pass
 
@@ -113,7 +149,7 @@ class AgentGuard:
             req = urllib.request.Request(
                 self.webhook_url,
                 data=payload,
-                headers={"Content-Type": "application/json", "User-Agent": "AgentGuard/1.1.2"}
+                headers={"Content-Type": "application/json", "User-Agent": "AgentGuard/1.1.3"}
             )
             urllib.request.urlopen(req, timeout=5)
         except Exception as e:
@@ -149,7 +185,6 @@ class AgentGuard:
             self._send_alert(
                 f"AgentGuard {status} | Action: {action_name} (${amount:.2f}) | Spend: ${self.total_spent:.2f}/${self.max_total_spend:.2f} | Reason: {reason}"
             )
-
     def _derive_idempotency_key(self, action_name):
         return hashlib.sha256(action_name.encode("utf-8")).hexdigest()[:16]
 
@@ -229,6 +264,7 @@ class AgentGuard:
             self._record_dry_run(action_name, amount, False, reason)
             print(f"BLOCKED! {reason}")
             return False
+
         if self.max_spend_per_minute is not None:
             self.spend_history = [(ts, cost) for ts, cost in self.spend_history if now - ts < 60]
             window_spend = sum(cost for _, cost in self.spend_history)
@@ -362,10 +398,10 @@ class AgentGuard:
                         self._log("VERIFY_FAILED", action_name, est_cost, reason, idempotency_key=key)
                         raise VerificationError(reason)
 
+                self._log("ATTEMPT_COMPLETED", action_name, est_cost, "Completed", idempotency_key=key)
                 return result
             return wrapper
         return decorator
-
     def guard_openai_tool_call(self, tool_call, cost_map=None, default_cost=0):
         cost_map = cost_map or {}
         func_name = tool_call.get("function", {}).get("name", "unknown_tool")
@@ -373,3 +409,4 @@ class AgentGuard:
         action_name = f"{func_name}({raw_args})"
         amount = cost_map.get(func_name, default_cost)
         return self.check_action(action_name, amount=amount)
+
