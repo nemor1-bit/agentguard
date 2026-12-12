@@ -114,6 +114,8 @@ class AgentGuard:
             self.spend_history = recent_spends
             self.seen_idempotency_keys = restored_keys
             self.unresolved_attempts = dict(in_flight)
+            for key in in_flight:
+                self.seen_idempotency_keys[key] = float("inf")
 
             if self.reconcile_fn and in_flight:
                 for key, rec in list(in_flight.items()):
@@ -149,7 +151,7 @@ class AgentGuard:
             req = urllib.request.Request(
                 self.webhook_url,
                 data=payload,
-                headers={"Content-Type": "application/json", "User-Agent": "AgentGuard/1.1.3"}
+                headers={"Content-Type": "application/json", "User-Agent": "AgentGuard/1.1.5"}
             )
             urllib.request.urlopen(req, timeout=5)
         except Exception as e:
@@ -210,6 +212,26 @@ class AgentGuard:
         self.total_spent = max(0.0, self.total_spent + diff)
         self._log("RECONCILED", action_name, actual_cost, f"Adjusted from est ${estimated_cost:.4f} to actual ${actual_cost:.4f}")
 
+    def reconcile_attempt(self, key, outcome=False):
+        rec = self.unresolved_attempts.pop(key, None)
+        if not rec:
+            return False
+        est_cost = float(rec.get("cost", 0.0))
+        action_name = rec.get("action", key)
+        if outcome is False:
+            self.total_spent = max(0.0, self.total_spent - est_cost)
+            self.seen_idempotency_keys.pop(key, None)
+            self._log("RECONCILED", action_name, 0.0, f"Unresolved attempt '{key}' did not settle; released ${est_cost:.4f}", idempotency_key=key)
+        elif isinstance(outcome, (int, float)) and not isinstance(outcome, bool):
+            actual = float(outcome)
+            self.total_spent = max(0.0, self.total_spent + (actual - est_cost))
+            if actual == 0.0:
+                self.seen_idempotency_keys.pop(key, None)
+            self._log("RECONCILED", action_name, actual, f"Unresolved attempt '{key}' settled at ${actual:.4f}", idempotency_key=key)
+        else:
+            self._log("RECONCILED", action_name, est_cost, f"Unresolved attempt '{key}' confirmed settled (${est_cost:.4f})", idempotency_key=key)
+        return True
+
     def _record_dry_run(self, action_name, amount, would_allow, reason):
         if self.dry_run:
             self.dry_run_plan.append({
@@ -231,6 +253,13 @@ class AgentGuard:
             return False
 
         key = idempotency_key or self._derive_idempotency_key(action_name)
+        if key in self.unresolved_attempts:
+            reason = f"Unresolved in-flight attempt blocked (key '{key}' awaiting reconciliation)"
+            self._log("BLOCKED", action_name, amount, reason, idempotency_key=key)
+            self._record_dry_run(action_name, amount, False, reason)
+            print(f"BLOCKED! {reason}")
+            return False
+
         if self.idempotency_window > 0:
             self.seen_idempotency_keys = {
                 k: ts for k, ts in self.seen_idempotency_keys.items()
@@ -368,45 +397,4 @@ class AgentGuard:
                 call_kwargs = dict(kwargs)
                 if (accepts_idem_kwarg or pass_idempotency_key) and "idempotency_key" not in call_kwargs:
                     call_kwargs["idempotency_key"] = key
-
-                self._log("ATTEMPT_STARTED", action_name, est_cost, "Dispatching tool call", idempotency_key=key)
-                try:
-                    result = func(*args, **call_kwargs)
-                except TimeoutError as e:
-                    self._log(
-                        "EXECUTION_TIMEOUT",
-                        action_name,
-                        est_cost,
-                        f"Upstream call timed out (ambiguous network outcome—verify before retry): {e}",
-                        idempotency_key=key,
-                    )
-                    raise
-                except Exception as e:
-                    self._log(
-                        "EXECUTION_ERROR",
-                        action_name,
-                        est_cost,
-                        f"Tool raised exception: {e}",
-                        idempotency_key=key,
-                    )
-                    raise
-
-                if verify_fn:
-                    verified = verify_fn(result) if verify_params <= 1 else verify_fn(result, *args, **kwargs)
-                    if not verified:
-                        reason = f"Post-action verification failed for '{action_name}'"
-                        self._log("VERIFY_FAILED", action_name, est_cost, reason, idempotency_key=key)
-                        raise VerificationError(reason)
-
-                self._log("ATTEMPT_COMPLETED", action_name, est_cost, "Completed", idempotency_key=key)
-                return result
-            return wrapper
-        return decorator
-    def guard_openai_tool_call(self, tool_call, cost_map=None, default_cost=0):
-        cost_map = cost_map or {}
-        func_name = tool_call.get("function", {}).get("name", "unknown_tool")
-        raw_args = tool_call.get("function", {}).get("arguments", "{}")
-        action_name = f"{func_name}({raw_args})"
-        amount = cost_map.get(func_name, default_cost)
-        return self.check_action(action_name, amount=amount)
 
