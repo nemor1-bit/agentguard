@@ -398,7 +398,7 @@ class AgentGuard:
                 if (accepts_idem_kwarg or pass_idempotency_key) and "idempotency_key" not in call_kwargs:
                     call_kwargs["idempotency_key"] = key
 
-                self._log("ATTEMPT_STARTED", action_name, est_cost, "Dispatching tool call", idempotency_key=key)
+                 self._log("ATTEMPT_STARTED", action_name, est_cost, "Dispatching tool call", idempotency_key=key)
                 try:
                     result = func(*args, **call_kwargs)
                 except TimeoutError as e:
@@ -439,3 +439,5 @@ class AgentGuard:
         action_name = f"{func_name}({raw_args})"
         amount = cost_map.get(func_name, default_cost)
         return self.check_action(action_name, amount=amount)
+
+                
