@@ -367,7 +367,7 @@ class AgentGuard:
         settlement_ref=None,
         idempotency_key_fn=None,
         pass_idempotency_key=False,
-    ):
+        ):
         def decorator(func):
             sig = inspect.signature(func)
             accepts_idem_kwarg = "idempotency_key" in sig.parameters
@@ -398,7 +398,7 @@ class AgentGuard:
                 if (accepts_idem_kwarg or pass_idempotency_key) and "idempotency_key" not in call_kwargs:
                     call_kwargs["idempotency_key"] = key
 
-                 self._log("ATTEMPT_STARTED", action_name, est_cost, "Dispatching tool call", idempotency_key=key)
+                self._log("ATTEMPT_STARTED", action_name, est_cost, "Dispatching tool call", idempotency_key=key)
                 try:
                     result = func(*args, **call_kwargs)
                 except TimeoutError as e:
@@ -406,7 +406,7 @@ class AgentGuard:
                         "EXECUTION_TIMEOUT",
                         action_name,
                         est_cost,
-                        f"Upstream call timed out (ambiguous network outcome—verify before retry): {e}",
+                        f"Upstream call timed out (ambiguous network outcome-verify before retry): {e}",
                         idempotency_key=key,
                     )
                     raise
@@ -432,12 +432,11 @@ class AgentGuard:
             return wrapper
         return decorator
 
-    def guard_openai_tool_call(self, tool_call, cost_map=None, default_cost=0):
+        def guard_openai_tool_call(self, tool_call, cost_map=None, default_cost=0):
         cost_map = cost_map or {}
         func_name = tool_call.get("function", {}).get("name", "unknown_tool")
         raw_args = tool_call.get("function", {}).get("arguments", "{}")
         action_name = f"{func_name}({raw_args})"
         amount = cost_map.get(func_name, default_cost)
         return self.check_action(action_name, amount=amount)
-
-                
+     
