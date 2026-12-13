@@ -367,13 +367,13 @@ class AgentGuard:
         settlement_ref=None,
         idempotency_key_fn=None,
         pass_idempotency_key=False,
-        ):
+    ):
         def decorator(func):
             sig = inspect.signature(func)
             accepts_idem_kwarg = "idempotency_key" in sig.parameters
             verify_params = len(inspect.signature(verify_fn).parameters) if verify_fn else 0
 
-            def wrapper(*args, **kwargs):
+          def wrapper(*args, **kwargs):
                 action_name = f"{func.__name__}(args={args}, kwargs={kwargs})"
                 est_cost = float(cost_fn(*args, **kwargs)) if cost_fn else float(cost)
                 key = (
@@ -432,11 +432,11 @@ class AgentGuard:
             return wrapper
         return decorator
 
-        def guard_openai_tool_call(self, tool_call, cost_map=None, default_cost=0):
+    def guard_openai_tool_call(self, tool_call, cost_map=None, default_cost=0):
         cost_map = cost_map or {}
         func_name = tool_call.get("function", {}).get("name", "unknown_tool")
         raw_args = tool_call.get("function", {}).get("arguments", "{}")
         action_name = f"{func_name}({raw_args})"
         amount = cost_map.get(func_name, default_cost)
         return self.check_action(action_name, amount=amount)
-     
+
