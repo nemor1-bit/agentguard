@@ -54,7 +54,7 @@ def charge_card(order_id: str, amount: float, idempotency_key: str = ""):
 
 ---
 
-### 🆕 What's New in v1.1.7
+### 🆕 What's New in v1.1.10
 
 - **SOC & SIEM Audit Schema (`schema_version: 1.1`):** Every JSONL log line includes `session_id`, `trace_id`, explicit `outcome`, and `severity` fields so Splunk and Wazuh decoders can correlate and alert on events without inferring state from event names.
 - **Per-Attempt Tracking (`attempt_id`):** Separates individual execution attempts (`att_...`) from the logical `idempotency_key` across retries and reconciliation events.
