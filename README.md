@@ -50,7 +50,7 @@ def charge_card(order_id: str, amount: float, idempotency_key: str = None):
 
 ---
 
-### 🆕 What's New in v1.1.3
+### 🆕 What's New in v1.1.7
 
 - **Startup Crash Reconciliation (`reconcile_fn`):** When `persist_state=True`, unresolved `ATTEMPT_STARTED` events from a worker that crashed mid-flight stay **fail-closed** by default (reserved spend stays deducted, idempotency key stays blocked) and can automatically query your upstream provider on boot via `reconcile_fn(key, record)`.
 - **Logical Idempotency Keys (`idempotency_key_fn`):** Key off `run_id + step_id` or `order_id` instead of raw argument hashes so LLM re-plans after timeouts still deduplicate cleanly.
