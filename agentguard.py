@@ -116,7 +116,7 @@ class AgentGuard:
         in_flight = {}
         restored_tool_spent = {}
         try:
-            with open(self.log_file, "r", encoding="utf-8") as f:
+            with open(self.log_file, "r") as f:
                 for line in f:
                     line = line.strip()
                     if not line.startswith("{"):
@@ -253,7 +253,7 @@ class AgentGuard:
             req = urllib.request.Request(
                 self.webhook_url,
                 data=payload,
-                headers={"Content-Type": "application/json", "User-Agent": "AgentGuard/1.1.7"},
+                headers={"Content-Type": "application/json", "User-Agent": "AgentGuard/1.1.7"}
             )
             urllib.request.urlopen(req, timeout=5)
         except Exception as e:
@@ -312,17 +312,12 @@ class AgentGuard:
             entry = json.dumps(record) + "\n"
         else:
             mode = "DRY_RUN:" if self.dry_run else ""
-            entry = (
-                f"[{timestamp}] {mode}{status} ({resolved_outcome}/{resolved_severity}) | "
-                f"Session: {self.session_id} | Trace: {resolved_trace_id} | "
-                f"Action: {action_name} | Cost: ${amount:.4f} | SessionTotal: ${self.total_spent:.4f} | {reason}\n"
-            )
-        with open(self.log_file, "a", encoding="utf-8") as f:
+            entry = f"[{timestamp}] {mode}{status} ({resolved_outcome}/{resolved_severity}) | Session: {self.session_id} | Trace: {resolved_trace_id} | Action: {action_name} | Cost: ${amount:.4f} | SessionTotal: ${self.total_spent:.4f} | {reason}\n"
+        with open(self.log_file, "a") as f:
             f.write(entry)
         if status in ("BLOCKED", "VERIFY_FAILED", "APPROVAL_DENIED", "EXECUTION_TIMEOUT", "KILLED"):
             self._send_alert(
-                f"AgentGuard {status} [{resolved_severity}] | Action: {action_name} (${amount:.2f}) | "
-                f"Spend: ${self.total_spent:.2f}/${self.max_total_spend:.2f} | Reason: {reason}"
+                f"AgentGuard {status} [{resolved_severity}] | Action: {action_name} (${amount:.2f}) | Spend: ${self.total_spent:.2f}/${self.max_total_spend:.2f} | Reason: {reason}"
             )
 
     def _derive_idempotency_key(self, action_name):
@@ -636,9 +631,7 @@ class AgentGuard:
                     trace_id=tr_id,
                 )
                 return result
-
             return wrapper
-
         return decorator
 
     def guard_openai_tool_call(self, tool_call, cost_map=None, default_cost=0):
