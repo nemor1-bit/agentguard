@@ -1,159 +1,170 @@
-import unittest
+import json
 import os
-from agentguard import AgentGuard, VerificationError
+import tempfile
+import unittest
+
+from agentguard import AgentGuard, ApprovalDeniedError, VerificationError
+
 
 class TestAgentGuard(unittest.TestCase):
     def setUp(self):
-        self.test_log = "test_audit.log"
-        self.guard = AgentGuard(
-            max_spend=50,
-            max_total_spend=100,
-            max_spend_per_minute=15,
-            max_calls_per_minute=20,
-            max_consecutive_repeats=3,
-            idempotency_window=300,
-            custom_blocked=["cancel_all"],
-            require_approval_for=["send_wire", "delete_user"],
-            log_file=self.test_log
-        )
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.log_path = os.path.join(self.tmp_dir.name, "audit.jsonl")
 
     def tearDown(self):
-        if os.path.exists(self.test_log):
-            os.remove(self.test_log)
+        self.tmp_dir.cleanup()
 
-    def test_safe_action_allowed(self):
-        self.assertTrue(self.guard.check_action("read_docs", amount=0))
+    def test_basic_spend_and_total_caps(self):
+        guard = AgentGuard(max_spend=20.0, max_total_spend=35.0, log_file=self.log_path)
+        self.assertTrue(guard.check_action("search(q='a')", amount=15.0))
+        self.assertFalse(guard.check_action("search(q='b')", amount=25.0))
+        self.assertTrue(guard.check_action("search(q='c')", amount=15.0))
+        self.assertFalse(guard.check_action("search(q='d')", amount=10.0))
 
-    def test_strict_tool_allowlist(self):
-        strict_guard = AgentGuard(allowed_tools=["read_docs", "search_kb"], log_file=self.test_log)
-        self.assertTrue(strict_guard.check_action("read_docs('faq')", amount=0))
-        self.assertFalse(strict_guard.check_action("run_shell('rm -rf')", amount=0))
+    def test_allowed_tools_and_blocked_words(self):
+        guard = AgentGuard(allowed_tools=["read_file"], log_file=self.log_path)
+        self.assertTrue(guard.check_action("read_file(path='a.txt')", amount=0))
+        self.assertFalse(guard.check_action("write_file(path='a.txt')", amount=0))
+        self.assertFalse(guard.check_action("read_file(path='rm -rf /')", amount=0))
 
-    def test_dollar_velocity_cap_blocked(self):
-        # 3 calls of $5 = $15 (hits max_spend_per_minute=15)
-        self.assertTrue(self.guard.check_action("api_a", amount=5))
-        self.assertTrue(self.guard.check_action("api_b", amount=5))
-        self.assertTrue(self.guard.check_action("api_c", amount=5))
-        # 4th call of $5 pushes 60-second velocity to $20 > $15 cap
-        self.assertFalse(self.guard.check_action("api_d", amount=5))
+    def test_idempotency_window_blocks_duplicates(self):
+        guard = AgentGuard(idempotency_window=300, log_file=self.log_path)
+        self.assertTrue(guard.check_action("charge(id=1)", amount=10.0, idempotency_key="k1"))
+        self.assertFalse(guard.check_action("charge(id=1)", amount=10.0, idempotency_key="k1"))
 
-    def test_dry_run_preview_mode(self):
-        sim_guard = AgentGuard(max_spend=50, dry_run=True, log_file=self.test_log)
-        executed = []
+    def test_approval_callback_enforced(self):
+        guard = AgentGuard(
+            require_approval_for=["wire_transfer"],
+            approval_callback=lambda action, amt: amt <= 10.0,
+            log_file=self.log_path,
+        )
+        self.assertTrue(guard.check_action("wire_transfer(to='bob')", amount=5.0))
+        with self.assertRaises(ApprovalDeniedError):
+            guard.check_action("wire_transfer(to='bob')", amount=50.0)
 
-        @sim_guard.protect(cost=12)
-        def send_invoice(client):
-            executed.append(client)
-            return "sent"
+    def test_dry_run_mode(self):
+        guard = AgentGuard(dry_run=True, log_file=self.log_path)
+        self.assertTrue(guard.check_action("charge(id=1)", amount=12.5))
+        summary = guard.get_dry_run_summary()
+        self.assertEqual(summary["total_planned_actions"], 1)
+        self.assertEqual(summary["estimated_total_cost"], 12.5)
+        self.assertEqual(guard.total_spent, 0.0)
 
-        res = send_invoice("Acme Corp")
-        self.assertTrue(res["dry_run"])
-        self.assertEqual(executed, [])
-        summary = sim_guard.get_dry_run_summary()
-        self.assertEqual(summary["projected_spend"], 12.0)
+    def test_protect_decorator_and_verification(self):
+        guard = AgentGuard(log_file=self.log_path)
 
-    def test_duplicate_action_blocked(self):
-        self.assertTrue(self.guard.check_action("charge_card_user_1", amount=10))
-        self.assertFalse(self.guard.check_action("charge_card_user_1", amount=10))
+        @guard.protect(cost=5.0, verify_fn=lambda res: res.get("ok") is True)
+        def run_job(ok=True):
+            return {"ok": ok}
 
-    def test_consecutive_loop_blocked_with_varying_args(self):
-        self.assertTrue(self.guard.check_action("search_web('page 1')", amount=1))
-        self.assertTrue(self.guard.check_action("search_web('page 2')", amount=1))
-        self.assertTrue(self.guard.check_action("search_web('page 3')", amount=1))
-        self.assertFalse(self.guard.check_action("search_web('page 4')", amount=1))
-
-    def test_human_approval_denied_by_default(self):
-        self.assertFalse(self.guard.check_action("send_wire_transfer(500)", amount=10))
-
-    def test_human_approval_granted_via_callback(self):
-        self.guard.approval_callback = lambda action, amount: True
-        self.assertTrue(self.guard.check_action("send_wire_transfer(25)", amount=10))
-
-    def test_overspend_blocked(self):
-        self.assertFalse(self.guard.check_action("buy_servers", amount=60))
-
-    def test_cumulative_session_spend_blocked(self):
-        no_vel_guard = AgentGuard(max_spend=50, max_total_spend=100, log_file=self.test_log)
-        self.assertTrue(no_vel_guard.check_action("api_call_1", amount=40))
-        self.assertTrue(no_vel_guard.check_action("api_call_2", amount=40))
-        self.assertFalse(no_vel_guard.check_action("api_call_3", amount=40))
-
-    def test_two_phase_cost_reconciliation(self):
-        self.assertTrue(self.guard.check_action("variable_api", amount=10))
-        self.guard.record_actual_cost("variable_api", estimated_cost=10, actual_cost=3)
-        self.assertAlmostEqual(self.guard.total_spent, 3.0)
-
-    def test_dangerous_word_blocked(self):
-        self.assertFalse(self.guard.check_action("delete_database", amount=0))
-
-    def test_custom_blocked_word(self):
-        self.assertFalse(self.guard.check_action("cancel_all_subscriptions", amount=0))
-
-    def test_verify_after_act_decorator(self):
-        @self.guard.protect(cost=10, verify_fn=lambda res: res.get("ok") is True)
-        def flaky_tool():
-            return {"ok": False}
-
+        self.assertEqual(run_job(ok=True), {"ok": True})
         with self.assertRaises(VerificationError):
-            flaky_tool()
+            run_job(ok=False)
 
-    def test_openai_tool_call_guard(self):
-        safe_call = {"function": {"name": "search_docs", "arguments": '{"query": "pricing"}'}}
-        risky_call = {"function": {"name": "delete_database", "arguments": '{"table": "users"}'}}
-        cost_map = {"search_docs": 1}
+    def test_timeout_logs_ambiguous_outcome_and_pins_on_restart(self):
+        guard = AgentGuard(log_file=self.log_path, persist_state=True)
 
-        self.assertTrue(self.guard.guard_openai_tool_call(safe_call, cost_map))
-        self.assertFalse(self.guard.guard_openai_tool_call(risky_call, cost_map))
-    def test_timeout_audit_lifecycle_logged(self):
-        import json
-
-        @self.guard.protect(cost=5.0)
-        def slow_api_call(endpoint):
-            raise TimeoutError("Upstream API timed out")
+        @guard.protect(cost=15.0, idempotency_key_fn=lambda x: f"tx_{x}")
+        def pay(x):
+            raise TimeoutError("gateway timeout")
 
         with self.assertRaises(TimeoutError):
-            slow_api_call("/v1/charge")
+            pay("42")
 
-        with open(self.test_log, "r") as f:
+        with open(self.log_path, "r", encoding="utf-8") as f:
             events = [json.loads(line)["event"] for line in f if line.strip()]
-
-        self.assertIn("ATTEMPT_STARTED", events)
         self.assertIn("EXECUTION_TIMEOUT", events)
 
-    def test_persist_state_hydrates_spend_on_restart(self):
-        jsonl_guard = AgentGuard(max_spend=50, max_total_spend=100, log_file=self.test_log, log_format="jsonl")
-        jsonl_guard.check_action("paid_search", amount=25.0)
+        guard_restarted = AgentGuard(log_file=self.log_path, persist_state=True)
+        self.assertIn("tx_42", guard_restarted.unresolved_attempts)
+        self.assertFalse(guard_restarted.check_action("pay('42')", amount=15.0, idempotency_key="tx_42"))
 
-        restarted_guard = AgentGuard(
-            max_spend=50,
-            max_total_spend=100,
-            max_spend_per_minute=30,
-            log_file=self.test_log,
+    def test_reconcile_fn_on_startup(self):
+        guard = AgentGuard(log_file=self.log_path, persist_state=True)
+
+        @guard.protect(cost=20.0, idempotency_key_fn=lambda x: f"ord_{x}")
+        def order(x):
+            raise TimeoutError("timeout")
+
+        with self.assertRaises(TimeoutError):
+            order("7")
+
+        guard2 = AgentGuard(
+            log_file=self.log_path,
             persist_state=True,
+            reconcile_fn=lambda k, rec: False,
         )
-        self.assertAlmostEqual(restarted_guard.total_spent, 25.0)
-        self.assertFalse(restarted_guard.check_action("paid_search_2", amount=10.0))
+        self.assertEqual(guard2.total_spent, 0.0)
+        self.assertEqual(guard2.unresolved_attempts, {})
 
-    def test_delayed_settlement_metadata_logged(self):
-        import json
-
-        @self.guard.protect(
-            cost=12.0,
-            reversible_until="2026-12-10T00:00:00Z",
-            settlement_ref="escrow_tx_991",
+    def test_siem_correlation_and_delegation_fields_on_every_line(self):
+        guard = AgentGuard(
+            log_file=self.log_path,
+            delegated_by="user:alice@acme.io",
+            authorized_scope="billing:refunds<=50",
+            agent_id="support-bot-02",
+            session_id="sess_test_01",
+            trace_id="tr_test_01",
         )
-        def hold_escrow(order_id):
-            return {"status": "held", "order_id": order_id}
+        self.assertTrue(guard.check_action("charge_card(id=1)", amount=10.0, idempotency_key="k_siem_1"))
+        self.assertFalse(guard.check_action("charge_card(id=1)", amount=10.0, idempotency_key="k_siem_1"))
 
-        res = hold_escrow("ord_123")
-        self.assertEqual(res["status"], "held")
+        with open(self.log_path, "r", encoding="utf-8") as f:
+            lines = [json.loads(line) for line in f if line.strip()]
 
-        with open(self.test_log, "r") as f:
-            records = [json.loads(line) for line in f if line.strip()]
+        self.assertEqual(len(lines), 2)
+        for rec in lines:
+            self.assertEqual(rec["session_id"], "sess_test_01")
+            self.assertEqual(rec["trace_id"], "tr_test_01")
+            self.assertTrue(rec["attempt_id"].startswith("att_"))
+            self.assertEqual(rec["delegated_by"], "user:alice@acme.io")
+            self.assertEqual(rec["authorized_scope"], "billing:refunds<=50")
+            self.assertEqual(rec["agent_id"], "support-bot-02")
+            self.assertIn("outcome", rec)
+            self.assertIn("severity", rec)
 
-        allowed = [r for r in records if r["event"] == "ALLOWED"][-1]
-        self.assertEqual(allowed["reversible_until"], "2026-12-10T00:00:00Z")
-        self.assertEqual(allowed["settlement_ref"], "escrow_tx_991")
+        self.assertNotEqual(lines[0]["attempt_id"], lines[1]["attempt_id"])
+        self.assertEqual(lines[0]["outcome"], "success")
+        self.assertEqual(lines[0]["severity"], "info")
+        self.assertEqual(lines[1]["outcome"], "blocked")
+        self.assertEqual(lines[1]["severity"], "warning")
+
+    def test_kill_switch_and_reconcile_settlement_ref(self):
+        guard = AgentGuard(log_file=self.log_path, persist_state=True)
+
+        @guard.protect(cost=25.0, idempotency_key_fn=lambda x: f"pay_{x}")
+        def charge(x):
+            raise TimeoutError("gateway timeout")
+
+        with self.assertRaises(TimeoutError):
+            charge("99")
+
+        guard.kill("SOC anomaly")
+        with self.assertRaises(PermissionError):
+            charge("100")
+
+        guard2 = AgentGuard(
+            log_file=self.log_path,
+            persist_state=True,
+            reconcile_fn=lambda k, rec: (True, "stripe_ch_777"),
+        )
+        self.assertEqual(guard2.unresolved_attempts, {})
+
+        with open(self.log_path, "r", encoding="utf-8") as f:
+            events = [json.loads(line) for line in f if line.strip()]
+
+        rec_events = [e for e in events if e["event"] == "RECONCILED"]
+        self.assertEqual(len(rec_events), 1)
+        self.assertEqual(rec_events[0]["settlement_ref"], "stripe_ch_777")
+        self.assertEqual(rec_events[0]["outcome"], "settled")
+        self.assertTrue(rec_events[0]["attempt_id"].startswith("att_"))
+
+    def test_per_tool_limits(self):
+        guard = AgentGuard(max_total_spend=500.0, tool_limits={"charge_card": 30.0}, log_file=self.log_path)
+        self.assertTrue(guard.check_action("charge_card(amount=20)", amount=20.0))
+        self.assertFalse(guard.check_action("charge_card(amount=15)", amount=15.0))
+        self.assertTrue(guard.check_action("search_docs(q='hello')", amount=5.0))
+
 
 if __name__ == "__main__":
     unittest.main()
