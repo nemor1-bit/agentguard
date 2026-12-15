@@ -3,9 +3,9 @@ import hashlib
 import inspect
 import json
 import os
+import sys
 import time
 import urllib.request
-import uuid
 
 
 class VerificationError(Exception):
@@ -14,23 +14,6 @@ class VerificationError(Exception):
 
 class ApprovalDeniedError(PermissionError):
     pass
-
-
-EVENT_METADATA = {
-    "ALLOWED": ("success", "info"),
-    "DRY_RUN_ALLOWED": ("simulated", "info"),
-    "ATTEMPT_STARTED": ("pending", "info"),
-    "ATTEMPT_COMPLETED": ("success", "info"),
-    "COST_ADJUSTED": ("adjusted", "info"),
-    "RECONCILED": ("success", "info"),
-    "RESUMED": ("success", "info"),
-    "BLOCKED": ("blocked", "warning"),
-    "EXECUTION_TIMEOUT": ("unknown", "high"),
-    "EXECUTION_ERROR": ("failure", "high"),
-    "VERIFY_FAILED": ("failure", "high"),
-    "APPROVAL_DENIED": ("blocked", "high"),
-    "KILLED": ("halted", "critical"),
-}
 
 
 class AgentGuard:
@@ -52,12 +35,6 @@ class AgentGuard:
         webhook_url=None,
         persist_state=False,
         reconcile_fn=None,
-        tool_limits=None,
-        delegated_by=None,
-        authorized_scope=None,
-        agent_id=None,
-        session_id=None,
-        trace_id=None,
     ):
         self.max_spend = max_spend
         self.max_total_spend = max_total_spend
@@ -82,29 +59,13 @@ class AgentGuard:
         self.recent_tool_names = []
         self.seen_idempotency_keys = {}
         self.unresolved_attempts = {}
-        self.tool_limits = dict(tool_limits) if tool_limits else {}
-        self.tool_spent = {}
-
-        self.delegated_by = delegated_by
-        self.authorized_scope = authorized_scope
-        self.agent_id = agent_id
-        self.session_id = session_id or f"sess_{uuid.uuid4().hex[:12]}"
-        self.trace_id = trace_id or f"tr_{uuid.uuid4().hex[:12]}"
-        self.killed = False
-        self.kill_reason = None
-
+        self.corrupt_log_lines = []
         self.blocked_words = ["delete_database", "drop_table", "transfer_all_money", "rm -rf"]
         if custom_blocked:
             self.blocked_words.extend(custom_blocked)
 
         if self.persist_state:
             self._hydrate_from_log()
-
-    def set_trace_id(self, trace_id):
-        self.trace_id = trace_id
-
-    def _new_attempt_id(self):
-        return f"att_{uuid.uuid4().hex[:12]}"
 
     def _hydrate_from_log(self):
         if not self.log_file or not os.path.exists(self.log_file):
@@ -114,24 +75,44 @@ class AgentGuard:
         recent_spends = []
         restored_keys = {}
         in_flight = {}
-        restored_tool_spent = {}
+        corrupt_entries = []
+        byte_offset = 0
         try:
-            with open(self.log_file, "r") as f:
-                for line in f:
-                    line = line.strip()
+            with open(self.log_file, "r", encoding="utf-8", errors="replace") as f:
+                for line_no, raw_line in enumerate(f, start=1):
+                    line_bytes = len(raw_line.encode("utf-8", errors="replace"))
+                    line = raw_line.strip()
+                    if not line:
+                        byte_offset += line_bytes
+                        continue
                     if not line.startswith("{"):
+                        if self.log_format == "jsonl":
+                            corrupt_entries.append({
+                                "line": line_no,
+                                "byte_offset": byte_offset,
+                                "preview": line[:120],
+                                "reason": "Non-JSON line in JSONL audit log",
+                            })
+                        byte_offset += line_bytes
                         continue
                     try:
                         rec = json.loads(line)
-                    except Exception:
+                    except Exception as e:
+                        corrupt_entries.append({
+                            "line": line_no,
+                            "byte_offset": byte_offset,
+                            "preview": line[:120],
+                            "reason": f"Malformed JSONL record: {e}",
+                        })
+                        byte_offset += line_bytes
                         continue
+                    byte_offset += line_bytes
                     if rec.get("dry_run"):
                         continue
                     if "session_total" in rec:
                         last_total = float(rec["session_total"])
                     ev = rec.get("event")
                     key = rec.get("idempotency_key")
-                    tool_name = rec.get("tool")
                     ts_str = rec.get("timestamp")
                     ep = None
                     if ts_str:
@@ -139,8 +120,6 @@ class AgentGuard:
                             ep = datetime.datetime.fromisoformat(ts_str).timestamp()
                         except Exception:
                             ep = None
-                    if ev == "ALLOWED" and tool_name and float(rec.get("cost", 0.0)) > 0:
-                        restored_tool_spent[tool_name] = restored_tool_spent.get(tool_name, 0.0) + float(rec["cost"])
                     if ep is not None:
                         if ev == "ALLOWED" and float(rec.get("cost", 0.0)) > 0:
                             if now - ep < 60.0:
@@ -162,88 +141,61 @@ class AgentGuard:
             self.spend_history = recent_spends
             self.seen_idempotency_keys = restored_keys
             self.unresolved_attempts = dict(in_flight)
-            self.tool_spent = restored_tool_spent
+            self.corrupt_log_lines = corrupt_entries
+            for key in in_flight:
+                self.seen_idempotency_keys[key] = float("inf")
+
+            for item in corrupt_entries:
+                msg = (
+                    f"Corrupt/torn JSONL record at line {item['line']} "
+                    f"(byte offset {item['byte_offset']}): {item['reason']} | preview={item['preview']!r}"
+                )
+                print(f"WARNING! {msg}", file=sys.stderr)
+                self._log("CORRUPT_LOG_LINE", "hydrate_from_log", 0.0, msg)
 
             if self.reconcile_fn and in_flight:
                 for key, rec in list(in_flight.items()):
+                    est_cost = float(rec.get("cost", 0.0))
+                    action_name = rec.get("action", key)
                     try:
-                        res = self.reconcile_fn(key, rec)
+                        outcome = self.reconcile_fn(key, rec)
                     except Exception:
                         continue
-                    if res is None:
-                        continue
-                    settlement_ref = rec.get("settlement_ref")
-                    outcome = res
-                    if isinstance(res, tuple) and len(res) == 2:
-                        outcome, settlement_ref = res
-                    self.reconcile_attempt(key, outcome, settlement_ref=settlement_ref)
+                    if outcome is False:
+                        self.total_spent = max(0.0, self.total_spent - est_cost)
+                        self.seen_idempotency_keys.pop(key, None)
+                        self.unresolved_attempts.pop(key, None)
+                        self._log(
+                            "RECONCILED",
+                            action_name,
+                            0.0,
+                            f"Unresolved attempt '{key}' did not settle; released ${est_cost:.4f}",
+                            idempotency_key=key,
+                        )
+                    elif isinstance(outcome, (int, float)) and not isinstance(outcome, bool):
+                        actual = float(outcome)
+                        self.total_spent = max(0.0, self.total_spent + (actual - est_cost))
+                        if actual == 0.0:
+                            self.seen_idempotency_keys.pop(key, None)
+                        self.unresolved_attempts.pop(key, None)
+                        self._log(
+                            "RECONCILED",
+                            action_name,
+                            actual,
+                            f"Unresolved attempt '{key}' settled at ${actual:.4f}",
+                            idempotency_key=key,
+                        )
+                    elif outcome is True:
+                        self.unresolved_attempts.pop(key, None)
+                        self._log(
+                            "RECONCILED",
+                            action_name,
+                            est_cost,
+                            f"Unresolved attempt '{key}' confirmed settled (${est_cost:.4f})",
+                            idempotency_key=key,
+                        )
         except Exception:
             pass
-
-    def reconcile_attempt(self, idempotency_key, outcome, settlement_ref=None):
-        rec = self.unresolved_attempts.get(idempotency_key, {})
-        est_cost = float(rec.get("cost", 0.0))
-        action_name = rec.get("action", idempotency_key)
-        t_name = rec.get("tool") or self._extract_tool_name(action_name)
-        att_id = rec.get("attempt_id")
-        tr_id = rec.get("trace_id") or self.trace_id
-
-        if outcome is False:
-            self.total_spent = max(0.0, self.total_spent - est_cost)
-            if t_name in self.tool_spent:
-                self.tool_spent[t_name] = max(0.0, self.tool_spent[t_name] - est_cost)
-            self.seen_idempotency_keys.pop(idempotency_key, None)
-            self.unresolved_attempts.pop(idempotency_key, None)
-            self._log(
-                "RECONCILED",
-                action_name,
-                0.0,
-                f"Unresolved attempt '{idempotency_key}' did not settle; released ${est_cost:.4f}",
-                idempotency_key=idempotency_key,
-                settlement_ref=settlement_ref,
-                attempt_id=att_id,
-                trace_id=tr_id,
-                outcome="released",
-                severity="info",
-            )
-            return True
-        elif isinstance(outcome, (int, float)) and not isinstance(outcome, bool):
-            actual = float(outcome)
-            self.total_spent = max(0.0, self.total_spent + (actual - est_cost))
-            if t_name in self.tool_spent:
-                self.tool_spent[t_name] = max(0.0, self.tool_spent[t_name] + (actual - est_cost))
-            if actual == 0.0:
-                self.seen_idempotency_keys.pop(idempotency_key, None)
-            self.unresolved_attempts.pop(idempotency_key, None)
-            self._log(
-                "RECONCILED",
-                action_name,
-                actual,
-                f"Unresolved attempt '{idempotency_key}' settled at ${actual:.4f}",
-                idempotency_key=idempotency_key,
-                settlement_ref=settlement_ref,
-                attempt_id=att_id,
-                trace_id=tr_id,
-                outcome="settled",
-                severity="info",
-            )
-            return True
-        elif outcome is True:
-            self.unresolved_attempts.pop(idempotency_key, None)
-            self._log(
-                "RECONCILED",
-                action_name,
-                est_cost,
-                f"Unresolved attempt '{idempotency_key}' confirmed settled (${est_cost:.4f})",
-                idempotency_key=idempotency_key,
-                settlement_ref=settlement_ref,
-                attempt_id=att_id,
-                trace_id=tr_id,
-                outcome="settled",
-                severity="info",
-            )
-            return True
-        return False
 
     def _send_alert(self, message):
         if not self.webhook_url or self.dry_run:
@@ -253,7 +205,7 @@ class AgentGuard:
             req = urllib.request.Request(
                 self.webhook_url,
                 data=payload,
-                headers={"Content-Type": "application/json", "User-Agent": "AgentGuard/1.1.7"}
+                headers={"Content-Type": "application/json", "User-Agent": "AgentGuard/1.1.8"},
             )
             urllib.request.urlopen(req, timeout=5)
         except Exception as e:
@@ -268,26 +220,13 @@ class AgentGuard:
         idempotency_key=None,
         reversible_until=None,
         settlement_ref=None,
-        attempt_id=None,
-        trace_id=None,
-        outcome=None,
-        severity=None,
     ):
         timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
-        default_outcome, default_severity = EVENT_METADATA.get(status, ("unknown", "info"))
-        resolved_outcome = outcome or default_outcome
-        resolved_severity = severity or default_severity
-        resolved_trace_id = trace_id or self.trace_id
-
         if self.log_format == "jsonl":
             record = {
-                "schema_version": "1.1",
+                "schema_version": "1.0",
                 "timestamp": timestamp,
-                "session_id": self.session_id,
-                "trace_id": resolved_trace_id,
                 "event": status,
-                "outcome": resolved_outcome,
-                "severity": resolved_severity,
                 "dry_run": self.dry_run,
                 "tool": self._extract_tool_name(action_name),
                 "action": action_name,
@@ -295,231 +234,214 @@ class AgentGuard:
                 "session_total": round(float(self.total_spent), 6),
                 "reason": reason,
             }
-            if attempt_id is not None:
-                record["attempt_id"] = attempt_id
             if idempotency_key is not None:
                 record["idempotency_key"] = idempotency_key
             if reversible_until is not None:
                 record["reversible_until"] = reversible_until
             if settlement_ref is not None:
                 record["settlement_ref"] = settlement_ref
-            if self.delegated_by is not None:
-                record["delegated_by"] = self.delegated_by
-            if self.authorized_scope is not None:
-                record["authorized_scope"] = self.authorized_scope
-            if self.agent_id is not None:
-                record["agent_id"] = self.agent_id
             entry = json.dumps(record) + "\n"
         else:
             mode = "DRY_RUN:" if self.dry_run else ""
-            entry = f"[{timestamp}] {mode}{status} ({resolved_outcome}/{resolved_severity}) | Session: {self.session_id} | Trace: {resolved_trace_id} | Action: {action_name} | Cost: ${amount:.4f} | SessionTotal: ${self.total_spent:.4f} | {reason}\n"
-        with open(self.log_file, "a") as f:
+            entry = f"[{timestamp}] {mode}{status} | Action: {action_name} | Cost: ${amount:.4f} | SessionTotal: ${self.total_spent:.4f} | {reason}\n"
+        with open(self.log_file, "a", encoding="utf-8") as f:
             f.write(entry)
-        if status in ("BLOCKED", "VERIFY_FAILED", "APPROVAL_DENIED", "EXECUTION_TIMEOUT", "KILLED"):
+        if status in ("BLOCKED", "VERIFY_FAILED", "APPROVAL_DENIED", "EXECUTION_TIMEOUT", "CORRUPT_LOG_LINE"):
             self._send_alert(
-                f"AgentGuard {status} [{resolved_severity}] | Action: {action_name} (${amount:.2f}) | Spend: ${self.total_spent:.2f}/${self.max_total_spend:.2f} | Reason: {reason}"
+                f"AgentGuard {status} | Action: {action_name} (${amount:.2f}) | Spend: ${self.total_spent:.2f}/${self.max_total_spend:.2f} | Reason: {reason}"
             )
 
     def _derive_idempotency_key(self, action_name):
         return hashlib.sha256(action_name.encode("utf-8")).hexdigest()[:16]
 
     def _extract_tool_name(self, action_name):
-        if "(" in action_name:
-            return action_name.split("(", 1)[0].strip()
-        return action_name.strip()
-
-    def kill(self, reason="Emergency kill switch activated"):
-        self.killed = True
-        self.kill_reason = reason
-        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
-        for key in list(self.seen_idempotency_keys.keys()):
-            if key not in self.unresolved_attempts:
-                self.unresolved_attempts[key] = {
-                    "event": "PINNED_BY_KILL_SWITCH",
-                    "idempotency_key": key,
-                    "timestamp": now_iso,
-                    "reason": reason,
-                }
-        self._log("KILLED", "agent_kill_switch", 0.0, reason)
-
-    def resume(self):
-        self.killed = False
-        self.kill_reason = None
-        self._log("RESUMED", "agent_kill_switch", 0.0, "Kill switch cleared")
+        parts = action_name.split("(", 1)
+        return parts.pop(0).strip()
 
     def reset_session_spend(self):
         self.total_spent = 0.0
         self.spend_history = []
-        self.tool_spent = {}
+        self.dry_run_plan = []
 
     def get_dry_run_summary(self):
-        total_est = sum(item["estimated_cost"] for item in self.dry_run_plan)
+        projected = sum(item["cost"] for item in self.dry_run_plan if item["would_allow"])
         return {
-            "total_planned_actions": len(self.dry_run_plan),
-            "estimated_total_cost": round(total_est, 6),
-            "actions": list(self.dry_run_plan),
+            "total_actions_evaluated": len(self.dry_run_plan),
+            "projected_spend": round(projected, 4),
+            "steps": self.dry_run_plan,
         }
 
-    def record_actual_cost(self, action_name, actual_cost, estimated_cost=0.0, idempotency_key=None):
-        actual = float(actual_cost)
-        est = float(estimated_cost)
-        delta = actual - est
-        self.total_spent = max(0.0, self.total_spent + delta)
-        tool_name = self._extract_tool_name(action_name)
-        if tool_name in self.tool_spent:
-            self.tool_spent[tool_name] = max(0.0, self.tool_spent[tool_name] + delta)
+    def record_actual_cost(self, action_name, estimated_cost, actual_cost):
+        diff = actual_cost - estimated_cost
+        self.total_spent = max(0.0, self.total_spent + diff)
         self._log(
-            "COST_ADJUSTED",
+            "RECONCILED",
             action_name,
-            actual,
-            f"Adjusted cost from ${est:.4f} to ${actual:.4f}",
-            idempotency_key=idempotency_key,
+            actual_cost,
+            f"Adjusted from est ${estimated_cost:.4f} to actual ${actual_cost:.4f}",
         )
 
-    def _record_dry_run(self, action_name, amount, idempotency_key=None, attempt_id=None, trace_id=None):
-        entry = {
-            "action": action_name,
-            "tool": self._extract_tool_name(action_name),
-            "estimated_cost": float(amount),
-            "idempotency_key": idempotency_key,
-            "attempt_id": attempt_id,
-        }
-        self.dry_run_plan.append(entry)
-        self._log(
-            "DRY_RUN_ALLOWED",
-            action_name,
-            amount,
-            "Simulated execution allowed",
-            idempotency_key=idempotency_key,
-            attempt_id=attempt_id,
-            trace_id=trace_id,
-        )
+    def reconcile_attempt(self, key, outcome=False):
+        rec = self.unresolved_attempts.pop(key, None)
+        if not rec:
+            return False
+        est_cost = float(rec.get("cost", 0.0))
+        action_name = rec.get("action", key)
+        if outcome is False:
+            self.total_spent = max(0.0, self.total_spent - est_cost)
+            self.seen_idempotency_keys.pop(key, None)
+            self._log(
+                "RECONCILED",
+                action_name,
+                0.0,
+                f"Unresolved attempt '{key}' did not settle; released ${est_cost:.4f}",
+                idempotency_key=key,
+            )
+        elif isinstance(outcome, (int, float)) and not isinstance(outcome, bool):
+            actual = float(outcome)
+            self.total_spent = max(0.0, self.total_spent + (actual - est_cost))
+            if actual == 0.0:
+                self.seen_idempotency_keys.pop(key, None)
+            self._log(
+                "RECONCILED",
+                action_name,
+                actual,
+                f"Unresolved attempt '{key}' settled at ${actual:.4f}",
+                idempotency_key=key,
+            )
+        else:
+            self._log(
+                "RECONCILED",
+                action_name,
+                est_cost,
+                f"Unresolved attempt '{key}' confirmed settled (${est_cost:.4f})",
+                idempotency_key=key,
+            )
+        return True
 
-    def check_action(
-        self,
-        action_name,
-        amount=0,
-        idempotency_key=None,
-        reversible_until=None,
-        settlement_ref=None,
-        attempt_id=None,
-        trace_id=None,
-    ):
-        amount = float(amount)
+    def _record_dry_run(self, action_name, amount, would_allow, reason):
+        if self.dry_run:
+            self.dry_run_plan.append({
+                "action": action_name,
+                "cost": amount,
+                "would_allow": would_allow,
+                "reason": reason,
+            })
+
+    def check_action(self, action_name, amount=0, idempotency_key=None, reversible_until=None, settlement_ref=None):
         now = time.time()
         tool_name = self._extract_tool_name(action_name)
-        att_id = attempt_id or self._new_attempt_id()
-        tr_id = trace_id or self.trace_id
-
-        if self.killed:
-            reason = f"Agent halted by kill switch: {self.kill_reason or 'manual halt'}"
-            self._log("BLOCKED", action_name, amount, reason, idempotency_key=idempotency_key, attempt_id=att_id, trace_id=tr_id)
-            return False
 
         if self.allowed_tools is not None and tool_name not in self.allowed_tools:
-            reason = f"Tool '{tool_name}' is not in allowed_tools"
-            self._log("BLOCKED", action_name, amount, reason, idempotency_key=idempotency_key, attempt_id=att_id, trace_id=tr_id)
+            reason = f"Tool '{tool_name}' is not in allowed_tools allowlist"
+            self._log("BLOCKED", action_name, amount, reason, idempotency_key=idempotency_key)
+            self._record_dry_run(action_name, amount, False, reason)
+            print(f"BLOCKED! {reason}")
             return False
 
-        lower_action = action_name.lower()
-        for word in self.blocked_words:
-            if word.lower() in lower_action:
-                reason = f"Action contains blocked keyword '{word}'"
-                self._log("BLOCKED", action_name, amount, reason, idempotency_key=idempotency_key, attempt_id=att_id, trace_id=tr_id)
-                return False
-
-        if idempotency_key and idempotency_key in self.unresolved_attempts:
-            reason = f"Unresolved in-flight action '{idempotency_key}' requires reconciliation before retry"
-            self._log("BLOCKED", action_name, amount, reason, idempotency_key=idempotency_key, attempt_id=att_id, trace_id=tr_id)
+        key = idempotency_key or self._derive_idempotency_key(action_name)
+        if key in self.unresolved_attempts:
+            reason = f"Unresolved in-flight attempt blocked (key '{key}' awaiting reconciliation)"
+            self._log("BLOCKED", action_name, amount, reason, idempotency_key=key)
+            self._record_dry_run(action_name, amount, False, reason)
+            print(f"BLOCKED! {reason}")
             return False
 
-        if idempotency_key and self.idempotency_window > 0:
-            last_seen = self.seen_idempotency_keys.get(idempotency_key)
-            if last_seen is not None and (now - last_seen) < self.idempotency_window:
-                reason = f"Duplicate action blocked within idempotency window ({self.idempotency_window}s)"
-                self._log("BLOCKED", action_name, amount, reason, idempotency_key=idempotency_key, attempt_id=att_id, trace_id=tr_id)
+        if self.idempotency_window > 0:
+            self.seen_idempotency_keys = {
+                k: ts for k, ts in self.seen_idempotency_keys.items()
+                if now - ts < self.idempotency_window
+            }
+            if key in self.seen_idempotency_keys:
+                reason = f"Duplicate action blocked (key '{key}' within {self.idempotency_window}s)"
+                self._log("BLOCKED", action_name, amount, reason, idempotency_key=key)
+                self._record_dry_run(action_name, amount, False, reason)
+                print(f"BLOCKED! {reason}")
                 return False
 
-        self.call_timestamps = [t for t in self.call_timestamps if now - t < 60.0]
-        if self.max_calls_per_minute is not None and len(self.call_timestamps) >= self.max_calls_per_minute:
+        if self.max_consecutive_repeats > 0:
+            trailing_repeats = 0
+            for prev_tool in reversed(self.recent_tool_names):
+                if prev_tool == tool_name:
+                    trailing_repeats += 1
+                else:
+                    break
+            if trailing_repeats >= self.max_consecutive_repeats:
+                reason = f"Consecutive loop detected ('{tool_name}' called {trailing_repeats + 1} times in a row)"
+                self._log("BLOCKED", action_name, amount, reason, idempotency_key=key)
+                self._record_dry_run(action_name, amount, False, reason)
+                print(f"BLOCKED! {reason}")
+                return False
+
+        self.call_timestamps = [t for t in self.call_timestamps if now - t < 60]
+        if len(self.call_timestamps) >= self.max_calls_per_minute:
             reason = f"Rate limit exceeded ({self.max_calls_per_minute} calls/min)"
-            self._log("BLOCKED", action_name, amount, reason, idempotency_key=idempotency_key, attempt_id=att_id, trace_id=tr_id)
+            self._log("BLOCKED", action_name, amount, reason, idempotency_key=key)
+            self._record_dry_run(action_name, amount, False, reason)
+            print(f"BLOCKED! {reason}")
             return False
-
-        if self.max_consecutive_repeats is not None and self.max_consecutive_repeats > 0:
-            if len(self.recent_tool_names) >= self.max_consecutive_repeats:
-                tail = self.recent_tool_names[-self.max_consecutive_repeats:]
-                if all(t == tool_name for t in tail):
-                    reason = f"Loop detected: '{tool_name}' called {self.max_consecutive_repeats} times consecutively"
-                    self._log("BLOCKED", action_name, amount, reason, idempotency_key=idempotency_key, attempt_id=att_id, trace_id=tr_id)
-                    return False
-
-        if self.max_spend is not None and amount > self.max_spend:
-            reason = f"Single-action cost ${amount:.2f} exceeds max_spend ${self.max_spend:.2f}"
-            self._log("BLOCKED", action_name, amount, reason, idempotency_key=idempotency_key, attempt_id=att_id, trace_id=tr_id)
-            return False
-
-        if self.max_total_spend is not None and (self.total_spent + amount) > self.max_total_spend:
-            reason = f"Cumulative spend ${self.total_spent + amount:.2f} exceeds max_total_spend ${self.max_total_spend:.2f}"
-            self._log("BLOCKED", action_name, amount, reason, idempotency_key=idempotency_key, attempt_id=att_id, trace_id=tr_id)
-            return False
-
-        if tool_name in self.tool_limits:
-            current_tool_spend = self.tool_spent.get(tool_name, 0.0)
-            if (current_tool_spend + amount) > self.tool_limits[tool_name]:
-                reason = (
-                    f"Per-tool spend cap exceeded for '{tool_name}': "
-                    f"${current_tool_spend + amount:.2f} > ${self.tool_limits[tool_name]:.2f}"
-                )
-                self._log("BLOCKED", action_name, amount, reason, idempotency_key=idempotency_key, attempt_id=att_id, trace_id=tr_id)
-                return False
 
         if self.max_spend_per_minute is not None:
-            self.spend_history = [(t, c) for (t, c) in self.spend_history if now - t < 60.0]
-            window_spend = sum(c for (_, c) in self.spend_history)
+            self.spend_history = [(ts, cost) for ts, cost in self.spend_history if now - ts < 60]
+            window_spend = sum(cost for _, cost in self.spend_history)
             if (window_spend + amount) > self.max_spend_per_minute:
-                reason = f"Rolling 60s spend ${window_spend + amount:.2f} exceeds max_spend_per_minute ${self.max_spend_per_minute:.2f}"
-                self._log("BLOCKED", action_name, amount, reason, idempotency_key=idempotency_key, attempt_id=att_id, trace_id=tr_id)
+                reason = f"Spend velocity ${window_spend + amount:.2f}/min exceeds ${self.max_spend_per_minute:.2f}/min cap"
+                self._log("BLOCKED", action_name, amount, reason, idempotency_key=key)
+                self._record_dry_run(action_name, amount, False, reason)
+                print(f"BLOCKED! {reason}")
                 return False
 
-        if tool_name in self.require_approval_for or any(p in action_name for p in self.require_approval_for):
-            if self.dry_run:
-                self._record_dry_run(action_name, amount, idempotency_key=idempotency_key, attempt_id=att_id, trace_id=tr_id)
-                return True
-            approved = False
-            if self.approval_callback:
-                try:
-                    approved = bool(self.approval_callback(action_name, amount))
-                except Exception:
-                    approved = False
-            if not approved:
-                reason = f"Human approval required and denied for '{action_name}'"
-                self._log("APPROVAL_DENIED", action_name, amount, reason, idempotency_key=idempotency_key, attempt_id=att_id, trace_id=tr_id)
-                raise ApprovalDeniedError(reason)
+        for word in self.blocked_words:
+            if word in action_name.lower():
+                reason = f"Blocked dangerous keyword '{word}'"
+                self._log("BLOCKED", action_name, amount, reason, idempotency_key=key)
+                self._record_dry_run(action_name, amount, False, reason)
+                print(f"BLOCKED! {reason}")
+                return False
+
+        if amount > self.max_spend:
+            reason = f"Cost ${amount} exceeds single-action ${self.max_spend} limit"
+            self._log("BLOCKED", action_name, amount, reason, idempotency_key=key)
+            self._record_dry_run(action_name, amount, False, reason)
+            print(f"BLOCKED! {reason}")
+            return False
+
+        if (self.total_spent + amount) > self.max_total_spend:
+            reason = f"Total spend ${self.total_spent + amount:.2f} exceeds session ${self.max_total_spend} limit"
+            self._log("BLOCKED", action_name, amount, reason, idempotency_key=key)
+            self._record_dry_run(action_name, amount, False, reason)
+            print(f"BLOCKED! {reason}")
+            return False
+
+        if any(req in tool_name or req in action_name for req in self.require_approval_for):
+            if not self.dry_run:
+                if not self.approval_callback or not self.approval_callback(action_name, amount):
+                    reason = f"Human approval denied or missing for '{action_name}'"
+                    self._log("APPROVAL_DENIED", action_name, amount, reason, idempotency_key=key)
+                    return False
 
         if self.dry_run:
-            self._record_dry_run(action_name, amount, idempotency_key=idempotency_key, attempt_id=att_id, trace_id=tr_id)
+            self.recent_tool_names.append(tool_name)
+            self.call_timestamps.append(now)
+            self._log("ALLOWED", action_name, amount, "DRY_RUN_PREVIEW", idempotency_key=key)
+            self._record_dry_run(action_name, amount, True, "DRY_RUN_PREVIEW")
             return True
 
         self.total_spent += amount
-        self.tool_spent[tool_name] = self.tool_spent.get(tool_name, 0.0) + amount
         self.call_timestamps.append(now)
-        if amount > 0:
-            self.spend_history.append((now, amount))
+        self.spend_history.append((now, amount))
         self.recent_tool_names.append(tool_name)
-        if idempotency_key:
-            self.seen_idempotency_keys[idempotency_key] = now
+        if self.idempotency_window > 0:
+            self.seen_idempotency_keys[key] = now
 
         self._log(
             "ALLOWED",
             action_name,
             amount,
-            "Action passed all guardrails",
-            idempotency_key=idempotency_key,
+            "OK",
+            idempotency_key=key,
             reversible_until=reversible_until,
             settlement_ref=settlement_ref,
-            attempt_id=att_id,
-            trace_id=tr_id,
         )
         return True
 
@@ -546,8 +468,6 @@ class AgentGuard:
                     if idempotency_key_fn is not None
                     else self._derive_idempotency_key(action_name)
                 )
-                att_id = self._new_attempt_id()
-                tr_id = self.trace_id
 
                 if not self.check_action(
                     action_name,
@@ -555,28 +475,17 @@ class AgentGuard:
                     idempotency_key=key,
                     reversible_until=reversible_until,
                     settlement_ref=settlement_ref,
-                    attempt_id=att_id,
-                    trace_id=tr_id,
                 ):
                     raise PermissionError(f"AgentGuard blocked action: {action_name}")
 
                 if self.dry_run:
-                    return {"dry_run": True, "action": action_name, "estimated_cost": est_cost, "attempt_id": att_id}
+                    return {"dry_run": True, "action": action_name, "estimated_cost": est_cost}
 
                 call_kwargs = dict(kwargs)
                 if (accepts_idem_kwarg or pass_idempotency_key) and "idempotency_key" not in call_kwargs:
                     call_kwargs["idempotency_key"] = key
 
-                self._log(
-                    "ATTEMPT_STARTED",
-                    action_name,
-                    est_cost,
-                    "Dispatching tool call",
-                    idempotency_key=key,
-                    settlement_ref=settlement_ref,
-                    attempt_id=att_id,
-                    trace_id=tr_id,
-                )
+                self._log("ATTEMPT_STARTED", action_name, est_cost, "Dispatching tool call", idempotency_key=key)
                 try:
                     result = func(*args, **call_kwargs)
                 except TimeoutError as e:
@@ -584,11 +493,8 @@ class AgentGuard:
                         "EXECUTION_TIMEOUT",
                         action_name,
                         est_cost,
-                        f"Upstream call timed out (ambiguous network outcome-verify before retry): {e}",
+                        f"Upstream call timed out (ambiguous network outcome—verify before retry): {e}",
                         idempotency_key=key,
-                        settlement_ref=settlement_ref,
-                        attempt_id=att_id,
-                        trace_id=tr_id,
                     )
                     raise
                 except Exception as e:
@@ -598,9 +504,6 @@ class AgentGuard:
                         est_cost,
                         f"Tool raised exception: {e}",
                         idempotency_key=key,
-                        settlement_ref=settlement_ref,
-                        attempt_id=att_id,
-                        trace_id=tr_id,
                     )
                     raise
 
@@ -608,28 +511,10 @@ class AgentGuard:
                     verified = verify_fn(result) if verify_params <= 1 else verify_fn(result, *args, **kwargs)
                     if not verified:
                         reason = f"Post-action verification failed for '{action_name}'"
-                        self._log(
-                            "VERIFY_FAILED",
-                            action_name,
-                            est_cost,
-                            reason,
-                            idempotency_key=key,
-                            settlement_ref=settlement_ref,
-                            attempt_id=att_id,
-                            trace_id=tr_id,
-                        )
+                        self._log("VERIFY_FAILED", action_name, est_cost, reason, idempotency_key=key)
                         raise VerificationError(reason)
 
-                self._log(
-                    "ATTEMPT_COMPLETED",
-                    action_name,
-                    est_cost,
-                    "Completed",
-                    idempotency_key=key,
-                    settlement_ref=settlement_ref,
-                    attempt_id=att_id,
-                    trace_id=tr_id,
-                )
+                self._log("ATTEMPT_COMPLETED", action_name, est_cost, "Completed", idempotency_key=key)
                 return result
             return wrapper
         return decorator
