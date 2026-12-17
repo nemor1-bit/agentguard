@@ -48,7 +48,9 @@ class TestAgentGuard(unittest.TestCase):
             approval_callback=lambda action, amount: False,
             log_file=self.log_path,
         )
-        self.assertFalse(guard.check_action("wire_transfer()", amount=25.0))
+                with self.assertRaises(ApprovalDeniedError):
+            guard.check_action("wire_transfer()", amount=25.0)
+
 
     def test_dry_run_summary(self):
         guard = AgentGuard(max_spend=100, dry_run=True, log_file=self.log_path)
