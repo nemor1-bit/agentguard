@@ -48,7 +48,7 @@ class TestAgentGuard(unittest.TestCase):
             approval_callback=lambda action, amount: False,
             log_file=self.log_path,
         )
-                with self.assertRaises(ApprovalDeniedError):
+            with self.assertRaises(ApprovalDeniedError):
             guard.check_action("wire_transfer()", amount=25.0)
 
 
