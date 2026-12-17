@@ -91,8 +91,8 @@ class TestAgentGuard(unittest.TestCase):
             slow_charge("ord_999")
 
         with open(self.log_path, "a") as f:
-            f.write('{"event": "RECONCILED", "broken_truncated_json
-')
+            f.write('{"event": "RECONCILED", "broken truncated json\\n')
+
 
         guard2 = AgentGuard(
             max_spend=100,
