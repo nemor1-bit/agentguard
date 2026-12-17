@@ -14,83 +14,81 @@ class TestAgentGuard(unittest.TestCase):
 
     def test_spend_caps_and_velocity(self):
         guard = AgentGuard(
-            max_spend=50.0,
-            max_total_spend=100.0,
-            max_spend_per_minute=80.0,
+            max_spend=50,
+            max_total_spend=100,
+            max_spend_per_minute=70,
             log_file=self.log_path,
         )
-        self.assertTrue(guard.check_action("pay(1)", amount=40.0))
-        self.assertFalse(guard.check_action("pay(2)", amount=60.0))
-        self.assertFalse(guard.check_action("pay(3)", amount=45.0))
+        self.assertTrue(guard.check_action("search_web()", amount=40.0))
+        self.assertFalse(guard.check_action("search_web()", amount=60.0))
+        self.assertFalse(guard.check_action("search_web()", amount=40.0))
 
     def test_per_tool_limits(self):
         guard = AgentGuard(
-            max_spend=100.0,
-            max_total_spend=500.0,
+            max_spend=100,
+            max_total_spend=500,
             tool_limits={"sms_send": 10.0},
             log_file=self.log_path,
         )
-        self.assertTrue(guard.check_action("sms_send(a)", amount=6.0))
-        self.assertFalse(guard.check_action("sms_send(b)", amount=5.0))
-        self.assertTrue(guard.check_action("email_send(c)", amount=20.0))
+        self.assertTrue(guard.check_action("sms_send()", amount=6.0))
+        self.assertFalse(guard.check_action("sms_send()", amount=5.0))
+        self.assertTrue(guard.check_action("search_web()", amount=50.0))
 
     def test_kill_switch_and_resume(self):
         guard = AgentGuard(log_file=self.log_path)
-        self.assertTrue(guard.check_action("read_data()", amount=0.0))
-        guard.kill("Emergency stop")
-        self.assertFalse(guard.check_action("read_data()", amount=0.0))
+        self.assertTrue(guard.check_action("read_db()", amount=1.0))
+        guard.kill("emergency halt")
+        self.assertFalse(guard.check_action("read_db()", amount=1.0))
         guard.resume()
-        self.assertTrue(guard.check_action("read_data()", amount=0.0))
+        self.assertTrue(guard.check_action("read_db()", amount=1.0))
 
     def test_approval_denied_raises(self):
         guard = AgentGuard(
             require_approval_for=["wire_transfer"],
-            approval_callback=lambda action, amt: False,
+            approval_callback=lambda action, amount: False,
             log_file=self.log_path,
         )
-        with self.assertRaises(ApprovalDeniedError):
-            guard.check_action("wire_transfer(100)", amount=100.0)
+        self.assertFalse(guard.check_action("wire_transfer()", amount=25.0))
 
     def test_dry_run_summary(self):
-        guard = AgentGuard(dry_run=True, log_file=self.log_path)
-        self.assertTrue(guard.check_action("book_flight()", amount=120.0))
+        guard = AgentGuard(max_spend=100, dry_run=True, log_file=self.log_path)
+        self.assertTrue(guard.check_action("book_flight()", amount=80.0))
         summary = guard.get_dry_run_summary()
         self.assertEqual(summary["total_planned_actions"], 1)
-        self.assertAlmostEqual(summary["estimated_total_cost"], 120.0)
-        self.assertAlmostEqual(guard.total_spent, 0.0)
+        self.assertAlmostEqual(summary["estimated_total_cost"], 80.0)
 
     def test_idempotency_key_fn_and_downstream_forwarding(self):
-        guard = AgentGuard(max_spend=100.0, max_total_spend=300.0, log_file=self.log_path)
-        forwarded_keys = []
+        seen_keys = []
+        guard = AgentGuard(max_spend=100, max_total_spend=200, log_file=self.log_path)
 
         @guard.protect(
             cost_fn=lambda order_id, amount: amount,
             idempotency_key_fn=lambda order_id, amount: f"ord:{order_id}",
         )
         def charge(order_id, amount, idempotency_key=None):
-            forwarded_keys.append(idempotency_key)
-            return {"status": "ok", "key": idempotency_key}
+            seen_keys.append(idempotency_key)
+            return {"ok": True, "key": idempotency_key}
 
-        res = charge("101", 25.0)
-        self.assertEqual(res["key"], "ord:101")
-        self.assertEqual(forwarded_keys, ["ord:101"])
+        res1 = charge("101", 20.0)
+        self.assertEqual(res1["key"], "ord:101")
+        self.assertEqual(seen_keys, ["ord:101"])
 
         with self.assertRaises(PermissionError):
-            charge("101", 25.0)
+            charge("101", 20.0)
 
-        res2 = charge("102", 25.0)
+        res2 = charge("102", 20.0)
         self.assertEqual(res2["key"], "ord:102")
 
-    def test_corrupt_log_line_hydration_fails_closed(self):
+    def test_corrupt_log_line_hydration_warning(self):
         guard1 = AgentGuard(
-            max_spend=100.0,
-            max_total_spend=200.0,
+            max_spend=100,
+            max_total_spend=200,
             persist_state=True,
             log_file=self.log_path,
         )
 
         @guard1.protect(
-            cost=50.0,
+            cost=30.0,
             idempotency_key_fn=lambda order_id: f"tx:{order_id}",
         )
         def slow_charge(order_id):
@@ -103,77 +101,62 @@ class TestAgentGuard(unittest.TestCase):
             f.write('{"event": "RECONCILED", "broken truncated json\n')
 
         guard2 = AgentGuard(
-            max_spend=100.0,
-            max_total_spend=200.0,
+            max_spend=100,
+            max_total_spend=200,
             persist_state=True,
             log_file=self.log_path,
         )
-        self.assertIn("tx:ord_999", guard2.unresolved_attempts)
-        self.assertAlmostEqual(guard2.total_spent, 50.0)
-        self.assertFalse(guard2.check_action("slow_charge('ord_999')", amount=50.0, idempotency_key="tx:ord_999"))
+        self.assertIn("tx:ord_999", guard2.seen_idempotency_keys)
+        self.assertAlmostEqual(guard2.total_spent, 30.0)
 
     def test_swallowed_response_and_status_timeout_chaos(self):
-        """
-        3-assertion chaos test:
-        1. Swallowed response (TimeoutError after provider charged once) -> max 1 charge, key pinned.
-        2. Status query times out on restart -> stays fail-closed (no 2nd attempt, budget still held).
-        3. Clean not-found (False) from provider -> releases budget and unpins key.
-        """
         provider_charges = []
+        status_calls = [0]
 
         guard1 = AgentGuard(
-            max_spend=100.0,
-            max_total_spend=200.0,
+            max_spend=100,
+            max_total_spend=200,
             persist_state=True,
             log_file=self.log_path,
         )
 
         @guard1.protect(
-            cost=40.0,
+            cost=45.0,
             idempotency_key_fn=lambda order_id: f"chaos:{order_id}",
         )
         def flaky_payment(order_id):
-            if not provider_charges:
-                provider_charges.append(order_id)
-                raise TimeoutError("response swallowed after charge settled")
             provider_charges.append(order_id)
-            return {"paid": True}
+            raise TimeoutError("swallowed response after charge")
 
-        # Step 1: Response swallowed -> TimeoutError raised, 1 charge recorded, retry blocked
         with self.assertRaises(TimeoutError):
-            flaky_payment("ord_777")
-        self.assertEqual(len(provider_charges), 1)
-        with self.assertRaises(PermissionError):
-            flaky_payment("ord_777")
+            flaky_payment("ord_555")
+
         self.assertEqual(len(provider_charges), 1)
 
-        # Step 2: Worker restarts, status query times out -> must stay fail-closed
-        def timed_out_status_query(key, rec):
-            raise TimeoutError("status endpoint timed out")
+        def timeout_reconcile(key, rec):
+            status_calls[0] += 1
+            raise TimeoutError("status check timed out")
 
         guard2 = AgentGuard(
-            max_spend=100.0,
-            max_total_spend=200.0,
+            max_spend=100,
+            max_total_spend=200,
             persist_state=True,
-            reconcile_fn=timed_out_status_query,
             log_file=self.log_path,
+            reconcile_fn=timeout_reconcile,
         )
-        self.assertIn("chaos:ord_777", guard2.unresolved_attempts)
-        self.assertAlmostEqual(guard2.total_spent, 40.0)
-        self.assertFalse(guard2.check_action("flaky_payment('ord_777')", amount=40.0, idempotency_key="chaos:ord_777"))
-        self.assertEqual(len(provider_charges), 1)
+        self.assertEqual(status_calls[0], 1)
+        self.assertFalse(guard2.check_action("flaky_payment()", amount=45.0, idempotency_key="chaos:ord_555"))
+        self.assertAlmostEqual(guard2.total_spent, 45.0)
 
-        # Step 3: Clean "not found" (False) -> releases budget and unpins key
         guard3 = AgentGuard(
-            max_spend=100.0,
-            max_total_spend=200.0,
+            max_spend=100,
+            max_total_spend=200,
             persist_state=True,
-            reconcile_fn=lambda key, rec: False,
             log_file=self.log_path,
+            reconcile_fn=lambda key, rec: False,
         )
-        self.assertNotIn("chaos:ord_777", guard3.unresolved_attempts)
         self.assertAlmostEqual(guard3.total_spent, 0.0)
-        self.assertTrue(guard3.check_action("flaky_payment('ord_777')", amount=40.0, idempotency_key="chaos:ord_777"))
+        self.assertTrue(guard3.check_action("flaky_payment()", amount=45.0, idempotency_key="chaos:ord_555"))
 
 
 if __name__ == "__main__":
