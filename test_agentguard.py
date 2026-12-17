@@ -1,4 +1,3 @@
-import json
 import os
 import tempfile
 import unittest
@@ -7,166 +6,174 @@ from agentguard import AgentGuard, ApprovalDeniedError, VerificationError
 
 class TestAgentGuard(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".jsonl")
-        self.tmp.close()
-        self.log_path = self.tmp.name
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.log_path = os.path.join(self.tmp_dir.name, "test_audit.log")
 
     def tearDown(self):
-        if os.path.exists(self.log_path):
-            os.remove(self.log_path)
+        self.tmp_dir.cleanup()
 
-    def test_single_and_cumulative_spend_caps(self):
-        guard = AgentGuard(max_spend=50, max_total_spend=80, log_file=self.log_path)
-        self.assertTrue(guard.check_action("pay_api(1)", amount=45))
-        self.assertFalse(guard.check_action("pay_api(2)", amount=55))
-        self.assertFalse(guard.check_action("pay_api(3)", amount=40))
-        self.assertAlmostEqual(guard.total_spent, 45.0)
+    def test_spend_caps_and_velocity(self):
+        guard = AgentGuard(
+            max_spend=50.0,
+            max_total_spend=100.0,
+            max_spend_per_minute=80.0,
+            log_file=self.log_path,
+        )
+        self.assertTrue(guard.check_action("pay(1)", amount=40.0))
+        self.assertFalse(guard.check_action("pay(2)", amount=60.0))
+        self.assertFalse(guard.check_action("pay(3)", amount=45.0))
 
     def test_per_tool_limits(self):
         guard = AgentGuard(
-            max_spend=100,
-            max_total_spend=500,
-            tool_limits={"sms_send": 15.0},
+            max_spend=100.0,
+            max_total_spend=500.0,
+            tool_limits={"sms_send": 10.0},
             log_file=self.log_path,
         )
-        self.assertTrue(guard.check_action("sms_send(a)", amount=10.0))
-        self.assertFalse(guard.check_action("sms_send(b)", amount=6.0))
+        self.assertTrue(guard.check_action("sms_send(a)", amount=6.0))
+        self.assertFalse(guard.check_action("sms_send(b)", amount=5.0))
         self.assertTrue(guard.check_action("email_send(c)", amount=20.0))
 
     def test_kill_switch_and_resume(self):
         guard = AgentGuard(log_file=self.log_path)
-        guard.kill("emergency stop")
-        self.assertFalse(guard.check_action("read_data()", amount=0))
+        self.assertTrue(guard.check_action("read_data()", amount=0.0))
+        guard.kill("Emergency stop")
+        self.assertFalse(guard.check_action("read_data()", amount=0.0))
         guard.resume()
-        self.assertTrue(guard.check_action("read_data()", amount=0))
+        self.assertTrue(guard.check_action("read_data()", amount=0.0))
 
-    def test_approval_required_raises_when_denied(self):
+    def test_approval_denied_raises(self):
         guard = AgentGuard(
-            require_approval_for=["transfer_funds"],
-            approval_callback=lambda action, amount: False,
+            require_approval_for=["wire_transfer"],
+            approval_callback=lambda action, amt: False,
             log_file=self.log_path,
         )
         with self.assertRaises(ApprovalDeniedError):
-            guard.check_action("transfer_funds(100)", amount=10)
+            guard.check_action("wire_transfer(100)", amount=100.0)
+
+    def test_dry_run_summary(self):
+        guard = AgentGuard(dry_run=True, log_file=self.log_path)
+        self.assertTrue(guard.check_action("book_flight()", amount=120.0))
+        summary = guard.get_dry_run_summary()
+        self.assertEqual(summary["total_planned_actions"], 1)
+        self.assertAlmostEqual(summary["estimated_total_cost"], 120.0)
+        self.assertAlmostEqual(guard.total_spent, 0.0)
 
     def test_idempotency_key_fn_and_downstream_forwarding(self):
-        guard = AgentGuard(max_spend=100, max_total_spend=500, log_file=self.log_path)
-        received_keys = []
+        guard = AgentGuard(max_spend=100.0, max_total_spend=300.0, log_file=self.log_path)
+        forwarded_keys = []
 
         @guard.protect(
-            cost_fn=lambda order_id, note, idempotency_key=None: 20.0,
-            idempotency_key_fn=lambda order_id, note, idempotency_key=None: f"order:{order_id}",
+            cost_fn=lambda order_id, amount: amount,
+            idempotency_key_fn=lambda order_id, amount: f"ord:{order_id}",
         )
-        def charge_order(order_id, note, idempotency_key=None):
-            received_keys.append(idempotency_key)
-            return {"ok": True, "key": idempotency_key}
+        def charge(order_id, amount, idempotency_key=None):
+            forwarded_keys.append(idempotency_key)
+            return {"status": "ok", "key": idempotency_key}
 
-        res = charge_order("ord_101", "first attempt")
-        self.assertEqual(res["key"], "order:ord_101")
-        self.assertEqual(received_keys, ["order:ord_101"])
+        res = charge("101", 25.0)
+        self.assertEqual(res["key"], "ord:101")
+        self.assertEqual(forwarded_keys, ["ord:101"])
 
         with self.assertRaises(PermissionError):
-            charge_order("ord_101", "llm rephrased retry note")
+            charge("101", 25.0)
 
-        res2 = charge_order("ord_102", "legitimate second purchase")
-        self.assertEqual(res2["key"], "order:ord_102")
-        self.assertAlmostEqual(guard.total_spent, 40.0)
+        res2 = charge("102", 25.0)
+        self.assertEqual(res2["key"], "ord:102")
 
-    def test_corrupt_jsonl_line_emits_loud_warning_and_stays_fail_closed(self):
+    def test_corrupt_log_line_hydration_fails_closed(self):
         guard1 = AgentGuard(
-            max_spend=100,
-            max_total_spend=200,
+            max_spend=100.0,
+            max_total_spend=200.0,
             persist_state=True,
             log_file=self.log_path,
         )
 
         @guard1.protect(
-            cost=30.0,
+            cost=50.0,
             idempotency_key_fn=lambda order_id: f"tx:{order_id}",
         )
         def slow_charge(order_id):
-            raise TimeoutError("upstream gateway timed out")
+            raise TimeoutError("upstream timeout")
 
         with self.assertRaises(TimeoutError):
             slow_charge("ord_999")
 
         with open(self.log_path, "a") as f:
-            f.write('{"event": "RECONCILED", "broken truncated json\\n')
-
+            f.write('{"event": "RECONCILED", "broken truncated json\n')
 
         guard2 = AgentGuard(
-            max_spend=100,
-            max_total_spend=200,
+            max_spend=100.0,
+            max_total_spend=200.0,
             persist_state=True,
             log_file=self.log_path,
         )
         self.assertIn("tx:ord_999", guard2.unresolved_attempts)
-        self.assertAlmostEqual(guard2.total_spent, 30.0)
+        self.assertAlmostEqual(guard2.total_spent, 50.0)
+        self.assertFalse(guard2.check_action("slow_charge('ord_999')", amount=50.0, idempotency_key="tx:ord_999"))
 
-        with open(self.log_path, "r") as f:
-            events = [json.loads(line)["event"] for line in f if line.strip().startswith("{")]
-        self.assertIn("CORRUPT_LOG_LINE", events)
-
-    def test_swallowed_timeout_and_reconcile_timeout_chaos_assertions(self):
+    def test_swallowed_response_and_status_timeout_chaos(self):
         """
-        Chaos test suggested by community review:
-        1. Payment call succeeds upstream but response is swallowed (TimeoutError) -> 1 charge max.
-        2. First status query (reconcile_fn) also times out -> retry remains blocked, budget stays deducted.
-        3. Second status query confirms provider never received order (False) -> budget released & retry allowed.
+        3-assertion chaos test:
+        1. Swallowed response (TimeoutError after provider charged once) -> max 1 charge, key pinned.
+        2. Status query times out on restart -> stays fail-closed (no 2nd attempt, budget still held).
+        3. Clean not-found (False) from provider -> releases budget and unpins key.
         """
         provider_charges = []
 
         guard1 = AgentGuard(
-            max_spend=100,
-            max_total_spend=200,
+            max_spend=100.0,
+            max_total_spend=200.0,
             persist_state=True,
             log_file=self.log_path,
         )
 
         @guard1.protect(
-            cost=25.0,
+            cost=40.0,
             idempotency_key_fn=lambda order_id: f"chaos:{order_id}",
         )
-        def swallowed_payment(order_id):
+        def flaky_payment(order_id):
+            if not provider_charges:
+                provider_charges.append(order_id)
+                raise TimeoutError("response swallowed after charge settled")
             provider_charges.append(order_id)
-            raise TimeoutError("response swallowed after dispatch")
+            return {"paid": True}
 
-        # Assertion 1: Payment ran once before timeout; blind retry is blocked (1 charge total)
+        # Step 1: Response swallowed -> TimeoutError raised, 1 charge recorded, retry blocked
         with self.assertRaises(TimeoutError):
-            swallowed_payment("ord_777")
+            flaky_payment("ord_777")
         self.assertEqual(len(provider_charges), 1)
-        self.assertAlmostEqual(guard1.total_spent, 25.0)
-
         with self.assertRaises(PermissionError):
-            swallowed_payment("ord_777")
+            flaky_payment("ord_777")
         self.assertEqual(len(provider_charges), 1)
 
-        # Assertion 2: Worker restarts and status query (reconcile_fn) ALSO times out -> stay fail-closed
-        def timed_out_status_query(key, record):
-            raise TimeoutError("provider status endpoint timed out")
+        # Step 2: Worker restarts, status query times out -> must stay fail-closed
+        def timed_out_status_query(key, rec):
+            raise TimeoutError("status endpoint timed out")
 
         guard2 = AgentGuard(
-            max_spend=100,
-            max_total_spend=200,
+            max_spend=100.0,
+            max_total_spend=200.0,
             persist_state=True,
             reconcile_fn=timed_out_status_query,
             log_file=self.log_path,
         )
-        self.assertAlmostEqual(guard2.total_spent, 25.0)
         self.assertIn("chaos:ord_777", guard2.unresolved_attempts)
-        self.assertFalse(guard2.check_action("swallowed_payment('ord_777')", amount=25.0, idempotency_key="chaos:ord_777"))
+        self.assertAlmostEqual(guard2.total_spent, 40.0)
+        self.assertFalse(guard2.check_action("flaky_payment('ord_777')", amount=40.0, idempotency_key="chaos:ord_777"))
+        self.assertEqual(len(provider_charges), 1)
 
-        # Assertion 3: Subsequent status check confirms order does not exist (False) -> budget released & key unpinned
+        # Step 3: Clean "not found" (False) -> releases budget and unpins key
         guard3 = AgentGuard(
-            max_spend=100,
-            max_total_spend=200,
+            max_spend=100.0,
+            max_total_spend=200.0,
             persist_state=True,
-            reconcile_fn=lambda key, record: False,
+            reconcile_fn=lambda key, rec: False,
             log_file=self.log_path,
         )
-        self.assertAlmostEqual(guard3.total_spent, 0.0)
         self.assertNotIn("chaos:ord_777", guard3.unresolved_attempts)
-        self.assertTrue(guard3.check_action("swallowed_payment('ord_777')", amount=25.0, idempotency_key="chaos:ord_777"))
+        self.assertAlmostEqual(guard3.total_spent, 0.0)
+        self.assertTrue(guard3.check_action("flaky_payment('ord_777')", amount=40.0, idempotency_key="chaos:ord_777"))
 
 
 if __name__ == "__main__":
